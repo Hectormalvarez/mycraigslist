@@ -152,13 +152,22 @@ def update_listing(
 
 def get_listing(conn: sqlite3.Connection, listing_id: str) -> dict | None:
     row = conn.execute(
-        "SELECT listing_id, title, price, miles, location, url, year"
+        "SELECT listing_id, title, price, miles, location, url, year, seller_type"
         " FROM listings WHERE listing_id = ?",
         (listing_id,),
     ).fetchone()
     if row is None:
         return None
-    keys = ("listing_id", "title", "price", "miles", "location", "url", "year")
+    keys = (
+        "listing_id",
+        "title",
+        "price",
+        "miles",
+        "location",
+        "url",
+        "year",
+        "seller_type",
+    )
     return dict(zip(keys, row))
 
 

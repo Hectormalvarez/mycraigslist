@@ -7,6 +7,7 @@ import pytest
 from mcraigs.parser import (
     ListingRow,
     listing_id_from_url,
+    parse_detail_page,
     parse_price,
     parse_search_page,
     parse_year,
@@ -88,6 +89,24 @@ def test_listing_id_from_url_variants() -> None:
     # nothing extractable -> keep the whole URL so dedupe never collides
     assert listing_id_from_url("https://x.test/") == "https://x.test/"
     assert listing_id_from_url("https://x.test") == "https://x.test"
+
+
+def test_real_detail_fixture_parses_attrs() -> None:
+    info = parse_detail_page(
+        (Path(__file__).parent / "fixtures" / "detail_page.html").read_text()
+    )
+    assert info.miles == 179628
+    assert info.seller_type == "owner"
+    assert info.title_status == "clean"
+    assert info.price == 1495
+
+
+def test_detail_page_without_attrs_yields_nones() -> None:
+    info = parse_detail_page("<html><head><title>some car</title></head><body>text</body></html>")
+    assert info.miles is None
+    assert info.seller_type is None
+    assert info.title_status is None
+    assert info.price is None
 
 
 def test_rows_are_frozen_dataclasses() -> None:

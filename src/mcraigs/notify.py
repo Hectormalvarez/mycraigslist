@@ -29,10 +29,12 @@ def format_alert(listing: dict) -> str:
     miles = listing.get("miles")
     miles_str = f"{miles:,} mi" if isinstance(miles, int) else "mileage n/a"
     location = listing.get("location") or "unknown area"
+    seller = listing.get("seller_type")
+    seller_str = f" \u00b7 {seller}" if seller else ""
     url = listing.get("url") or ""
     return (
         f"\U0001f697 {html.escape(title[:200])}\n"
-        f"{price_str} \u00b7 {miles_str} \u00b7 {html.escape(location[:80])}\n"
+        f"{price_str} \u00b7 {miles_str}{seller_str} \u00b7 {html.escape(location[:80])}\n"
         f"{url}"
     )
 

@@ -1,0 +1,197 @@
+"""T7 acceptance: cycle orchestration, cross-cycle dedupe, watchdog, failure modes."""
+
+import json
+import random
+from pathlib import Path
+
+import httpx
+
+from mcraigs import runner, store
+from mcraigs.config import Settings
+from mcraigs.poller import FetchError, FetchResult, content_hash
+
+
+def make_settings() -> Settings:
+    return Settings(
+        max_price=9500,
+        max_miles=120000,
+        search_url="https://x.test/search",
+        interval_minutes=10,
+        jitter_seconds=0,
+        bot_token="TOK",
+        chat_id="123456789",
+        data_dir=Path("data"),
+    )
+
+
+def row_html(listing_id: str, title: str, price: str) -> str:
+    return (
+        f'<li class="cl-static-search-result"><a href="https://x.test/view/d/a/{listing_id}">'
+        f'<div class="title">{title}</div><div class="details">'
+        f'<div class="price">{price}</div><div class="location">oakland</div>'
+        f"</div></a></li>"
+    )
+
+
+def search_page(*rows: str) -> str:
+    return "<ul>" + "".join(rows) + "</ul>"
+
+
+def detail_page(miles: int) -> str:
+    return (
+        "<html><head><title>2015 car for sale by owner - Oakland, CA - craigslist</title></head>"
+        f"<body>odometer: {miles:,} title status: clean"
+        '<span class="price">$5,000</span></body></html>'
+    )
+
+
+class FakeFetcher:
+    """Maps url -> html (or exception); records every call."""
+
+    def __init__(self) -> None:
+        self.pages: dict[str, str] = {}
+        self.errors: dict[str, Exception] = {}
+        self.calls: dict[str, int] = {}
+
+    def __call__(self, client, url: str, **kwargs) -> FetchResult:
+        self.calls[url] = self.calls.get(url, 0) + 1
+        if url in self.errors:
+            raise self.errors[url]
+        html = self.pages[url]
+        return FetchResult(
+            url=url,
+            status_code=200,
+            html=html,
+            sha256=content_hash(html),
+            elapsed_ms=0,
+        )
+
+
+class CountingTelegram:
+    def __init__(self) -> None:
+        self.posts: list[str] = []
+
+    def client(self) -> httpx.Client:
+        outer = self
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            outer.posts.append(json.loads(request.content)["text"])
+            return httpx.Response(200, json={"ok": True})
+
+        return httpx.Client(transport=httpx.MockTransport(handler))
+
+
+def setup(tmp_path) -> tuple[object, Settings]:
+    return store.connect(tmp_path / "cars.db"), make_settings()
+
+
+def test_first_cycle_alerts_passing_listing_only(tmp_path) -> None:
+    fetcher, telegram = FakeFetcher(), CountingTelegram()
+    fetcher.pages["https://x.test/search"] = search_page(
+        row_html("A", "2015 Subaru Outback", "$5,000"),
+        row_html("B", "2020 truck", "$20,000"),
+    )
+    fetcher.pages["https://x.test/view/d/a/A"] = detail_page(80000)
+    conn, settings = setup(tmp_path)
+
+    stats = runner.run_once(conn, settings, telegram.client(), fetch_fn=fetcher)
+
+    assert stats.alerts == 1
+    assert stats.fresh == 2
+    assert fetcher.calls.get("https://x.test/view/d/a/B", 0) == 0  # over price: no fetch
+    assert len(telegram.posts) == 1
+    assert "2015 Subaru Outback" in telegram.posts[0]
+    assert "$5,000" in telegram.posts[0]
+    assert "80,000 mi" in telegram.posts[0]
+    assert "owner" in telegram.posts[0]
+
+
+def test_unchanged_page_parses_and_alerts_nothing(tmp_path) -> None:
+    fetcher, telegram = FakeFetcher(), CountingTelegram()
+    fetcher.pages["https://x.test/search"] = search_page(
+        row_html("A", "2015 Subaru Outback", "$5,000")
+    )
+    fetcher.pages["https://x.test/view/d/a/A"] = detail_page(80000)
+    conn, settings = setup(tmp_path)
+
+    runner.run_once(conn, settings, telegram.client(), fetch_fn=fetcher)
+    stats = runner.run_once(conn, settings, telegram.client(), fetch_fn=fetcher)
+
+    assert stats.changed is False
+    assert stats.fresh == 0
+    assert stats.alerts == 0
+    assert len(telegram.posts) == 1  # only the first cycle's alert
+    (note,) = conn.execute("SELECT note FROM polls ORDER BY rowid DESC LIMIT 1").fetchone()
+    assert note == "unchanged"
+
+
+def test_detail_says_over_miles_no_alert(tmp_path) -> None:
+    fetcher, telegram = FakeFetcher(), CountingTelegram()
+    fetcher.pages["https://x.test/search"] = search_page(
+        row_html("A", "2015 Subaru Outback", "$5,000")
+    )
+    fetcher.pages["https://x.test/view/d/a/A"] = detail_page(500000)
+    conn, settings = setup(tmp_path)
+
+    stats = runner.run_once(conn, settings, telegram.client(), fetch_fn=fetcher)
+
+    assert stats.alerts == 0
+    assert telegram.posts == []
+    assert store.get_listing(conn, "A")["miles"] == 500000
+
+
+def test_detail_fetch_failure_still_alerts_with_unknown_miles(tmp_path) -> None:
+    fetcher, telegram = FakeFetcher(), CountingTelegram()
+    fetcher.pages["https://x.test/search"] = search_page(
+        row_html("A", "2015 Subaru Outback", "$5,000")
+    )
+    fetcher.errors["https://x.test/view/d/a/A"] = FetchError("network down")
+    conn, settings = setup(tmp_path)
+
+    stats = runner.run_once(conn, settings, telegram.client(), fetch_fn=fetcher)
+
+    assert stats.alerts == 1
+    assert "mileage n/a" in telegram.posts[0]
+
+
+def test_search_fetch_failure_is_logged_not_fatal(tmp_path) -> None:
+    fetcher, telegram = FakeFetcher(), CountingTelegram()
+    fetcher.errors["https://x.test/search"] = FetchError("403 for search")
+    conn, settings = setup(tmp_path)
+
+    stats = runner.run_once(conn, settings, telegram.client(), fetch_fn=fetcher)
+
+    assert stats.error is not None
+    assert telegram.posts == []
+    (note,) = conn.execute("SELECT note FROM polls").fetchone()
+    assert "403" in note
+
+
+def test_watchdog_fires_once_per_drift_episode(tmp_path) -> None:
+    fetcher, telegram = FakeFetcher(), CountingTelegram()
+    conn, settings = setup(tmp_path)
+
+    # markup drift = the page CHANGES (new hash) but parses to zero rows
+    for cycle in range(runner.WATCHDOG_THRESHOLD):
+        fetcher.pages["https://x.test/search"] = f"<html>redesigned v{cycle}</html>"
+        runner.run_once(conn, settings, telegram.client(), fetch_fn=fetcher)
+    assert len(telegram.posts) == 1  # the meta-alert
+    assert "markup may have drifted" in telegram.posts[0]
+
+    fetcher.pages["https://x.test/search"] = "<html>still broken</html>"
+    runner.run_once(conn, settings, telegram.client(), fetch_fn=fetcher)
+    assert len(telegram.posts) == 1  # streak reset: no repeat screaming
+
+
+def test_sleep_seconds_stays_polite() -> None:
+    import dataclasses
+
+    settings = make_settings()
+    rng = random.Random(1)
+    values = [runner.sleep_seconds(settings, rng) for _ in range(50)]
+    assert all(v >= 30 for v in values)
+
+    jittered = dataclasses.replace(settings, jitter_seconds=90)
+    values = [runner.sleep_seconds(jittered, rng) for _ in range(200)]
+    assert all(510 <= v <= 690 for v in values)
+

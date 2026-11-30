@@ -1,0 +1,229 @@
+"""Runner: one poll cycle and the forever loop.
+
+Flow per cycle (ADR-001): fetch list page -> skip if unchanged -> parse ->
+store (dedupe) -> price threshold -> detail-fetch miles -> thresholds ->
+alert -> retry pending sends -> watchdog for silent markup drift.
+"""
+
+from __future__ import annotations
+
+import logging
+import random
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+
+import httpx
+
+from mcraigs import filter as filt
+from mcraigs import notify, poller, store
+from mcraigs.config import Settings, load_settings
+from mcraigs.parser import ListingRow, parse_detail_page, parse_search_page
+
+log = logging.getLogger(__name__)
+
+WATCHDOG_THRESHOLD = 3  # consecutive changed-but-unparsable polls before screaming
+
+
+@dataclass
+class CycleStats:
+    changed: bool = False
+    parsed: int = 0
+    fresh: int = 0
+    alerts: int = 0
+    error: str | None = None
+
+
+def run_once(
+    conn,  # noqa: ANN001 - sqlite3.Connection
+    settings: Settings,
+    client: httpx.Client,
+    *,
+    fetch_fn: Callable = poller.fetch,
+) -> CycleStats:
+    """One polite poll of the search page plus everything that follows it."""
+    stats = CycleStats()
+    try:
+        result = fetch_fn(client, settings.search_url)
+    except poller.FetchError as exc:
+        stats.error = str(exc)
+        store.record_poll(
+            conn,
+            settings.search_url,
+            http_status=None,
+            result_count=0,
+            parsed_count=0,
+            content_hash=None,
+            changed=False,
+            note=stats.error,
+        )
+        return stats
+
+    (last_hash,) = conn.execute(
+        "SELECT content_hash FROM polls WHERE search_url = ?"
+        " ORDER BY rowid DESC LIMIT 1",
+        (settings.search_url,),
+    ).fetchone() or (None,)
+    if last_hash is not None and last_hash == result.sha256:
+        store.record_poll(
+            conn,
+            settings.search_url,
+            http_status=result.status_code,
+            result_count=0,
+            parsed_count=0,
+            content_hash=result.sha256,
+            changed=False,
+            note="unchanged",
+        )
+        return stats
+
+    rows = parse_search_page(result.html)
+    stats.changed = True
+    stats.parsed = len(rows)
+    fresh = store.upsert_listings(conn, rows)
+    stats.fresh = len(fresh)
+    store.record_poll(
+        conn,
+        settings.search_url,
+        http_status=result.status_code,
+        result_count=len(rows),
+        parsed_count=len(rows),
+        content_hash=result.sha256,
+        changed=True,
+    )
+
+    for row in fresh:
+        if _consider(conn, settings, client, row, fetch_fn=fetch_fn):
+            stats.alerts += 1
+
+    _retry_and_watchdog(conn, settings, client)
+    return stats
+
+
+def _consider(
+    conn,  # noqa: ANN001 - sqlite3.Connection
+    settings: Settings,
+    client: httpx.Client,
+    row: ListingRow,
+    *,
+    fetch_fn: Callable,
+) -> bool:
+    """Alert one fresh listing when it passes thresholds; fill miles first.
+
+    List rows never carry odometer data, so a price-passing listing gets one
+    detail-page fetch to learn its miles. If that fetch fails, the alert still
+    goes out marked 'mileage n/a' — unknown is not the same as over-budget,
+    and a lost car is worse than a noisy alert.
+    """
+    if not filt.passes_price(row.price, settings.max_price):
+        return False
+    listing = store.get_listing(conn, row.listing_id)
+    if listing is None:
+        return False
+
+    if listing["miles"] is None:
+        try:
+            detail = fetch_fn(client, row.url)
+        except poller.FetchError as exc:
+            log.warning("detail fetch failed for %s: %s", row.listing_id, exc)
+        else:
+            info = parse_detail_page(detail.html)
+            patch: dict[str, object] = {}
+            if info.miles is not None:
+                patch["miles"] = info.miles
+            if info.seller_type is not None:
+                patch["seller_type"] = info.seller_type
+            if patch:
+                store.update_listing(conn, row.listing_id, **patch)
+            listing = store.get_listing(conn, row.listing_id)
+
+    if not (
+        filt.passes_price(listing["price"], settings.max_price)
+        and filt.passes_miles(listing["miles"], settings.max_miles)
+    ):
+        return False
+    return notify.queue_and_deliver(
+        conn, listing, client, settings.bot_token, settings.chat_id
+    )
+
+
+def _retry_and_watchdog(
+    conn,  # noqa: ANN001 - sqlite3.Connection
+    settings: Settings,
+    client: httpx.Client,
+) -> None:
+    """Retry unsent alerts, then scream once if parsing is silently broken."""
+    notify.deliver_pending(conn, client, settings.bot_token, settings.chat_id)
+
+    # Trailing streak: matching polls since the last non-matching one. A reset
+    # row or an unchanged poll both break the streak by construction.
+    (broken_streak,) = conn.execute(
+        "SELECT COUNT(*) FROM polls"
+        " WHERE search_url = ? AND changed = 1 AND parsed_count = 0"
+        " AND poll_id > COALESCE(("
+        "   SELECT MAX(poll_id) FROM polls"
+        "   WHERE search_url = ? AND (changed = 0 OR parsed_count != 0)), 0)",
+        (settings.search_url, settings.search_url),
+    ).fetchone()
+    if broken_streak < WATCHDOG_THRESHOLD:
+        return
+    try:
+        notify.send_message(
+            client,
+            settings.bot_token,
+            settings.chat_id,
+            f"\u26a0\ufe0f mcraigslist: {WATCHDOG_THRESHOLD} changed pages in a row"
+            " parsed 0 listings - Craigslist markup may have drifted."
+            " The parser needs a look; polling continues.",
+        )
+    except notify.SendMessageError as exc:
+        log.error("watchdog meta-alert failed to send: %s", exc)
+    # Break the streak so this fires once per drift episode, not every cycle.
+    store.record_poll(
+        conn,
+        settings.search_url,
+        http_status=None,
+        result_count=0,
+        parsed_count=0,
+        content_hash=None,
+        changed=False,
+        note="watchdog fired; streak reset",
+    )
+
+
+def sleep_seconds(settings: Settings, rng: random.Random) -> float:
+    """Interval +- jitter, never shorter than 30s (ADR-001 politeness)."""
+    jitter = rng.uniform(-settings.jitter_seconds, settings.jitter_seconds)
+    return max(30.0, settings.interval_minutes * 60 + jitter)
+
+
+def run(settings_path: str | None = None, *, sleep: Callable = time.sleep) -> None:
+    """Forever loop. Ctrl-C exits cleanly."""
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s"
+    )
+    settings = load_settings(settings_path)
+    conn = store.connect(settings.db_path)
+    rng = random.Random()
+    with poller.make_client() as client:
+        while True:
+            stats = run_once(conn, settings, client)
+            if stats.error:
+                log.warning("poll failed: %s", stats.error)
+            else:
+                log.info(
+                    "poll ok: changed=%s parsed=%d fresh=%d alerts=%d",
+                    stats.changed,
+                    stats.parsed,
+                    stats.fresh,
+                    stats.alerts,
+                )
+            try:
+                sleep(sleep_seconds(settings, rng))
+            except KeyboardInterrupt:
+                log.info("stopping")
+                return
+
+
+def main() -> None:
+    run()

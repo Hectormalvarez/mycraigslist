@@ -97,3 +97,51 @@ def parse_search_page(html: str) -> list[ListingRow]:
             )
         )
     return rows
+
+
+@dataclass(frozen=True)
+class DetailInfo:
+    """What a detail page adds over a list row."""
+
+    miles: int | None = None
+    seller_type: str | None = None
+    title_status: str | None = None
+    price: int | None = None
+    posted_at: str | None = None
+
+
+_ODOMETER_RE = re.compile(r"odometer:\s*([\d,]+)", re.I)
+_TITLE_STATUS_RE = re.compile(
+    r"title status:\s*([a-z ]+?)"
+    r"(?=\s+(?:transmission|fuel|odometer|condition|drive|type|paint|cylinders|engine|title status)\b|$)",
+    re.I,
+)
+
+
+def parse_detail_page(html: str) -> DetailInfo:
+    """Miles, seller type, and title status from one listing detail page."""
+    soup = BeautifulSoup(html, "html.parser")
+    text = soup.get_text(" ", strip=True)
+
+    odometer = _ODOMETER_RE.search(text)
+    miles = int(odometer.group(1).replace(",", "")) if odometer else None
+
+    title_tag = (soup.title.string or "").lower() if soup.title else ""
+    if "by owner" in title_tag:
+        seller_type = "owner"
+    elif "dealer" in title_tag:
+        seller_type = "dealer"
+    else:
+        seller_type = None
+
+    title_status = _TITLE_STATUS_RE.search(text)
+    price_el = soup.select_one(".price")
+    posted_el = soup.select_one("time.date")
+
+    return DetailInfo(
+        miles=miles,
+        seller_type=seller_type,
+        title_status=title_status.group(1).strip() if title_status else None,
+        price=parse_price(price_el.get_text(strip=True)) if price_el else None,
+        posted_at=posted_el.get("datetime") if posted_el else None,
+    )

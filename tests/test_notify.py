@@ -44,6 +44,11 @@ def test_format_alert_handles_unknown_miles() -> None:
     assert "mileage n/a" in notify.format_alert(listing)
 
 
+def test_format_alert_includes_seller_type() -> None:
+    listing = make_listing() | {"seller_type": "owner"}
+    assert "owner" in notify.format_alert(listing)
+
+
 def test_send_message_raises_on_refusal() -> None:
     client = client_with(
         lambda request: httpx.Response(200, json={"ok": False, "description": "bad token"})
