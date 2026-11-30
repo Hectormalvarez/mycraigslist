@@ -8,7 +8,7 @@
 - same answers by email later (see Later)
 
 ## US-004 — True market age (drafted 2026-11-29)
-- story doc: `docs/stories/US-004.md` (Draft — awaiting Gate 1 review)
+- story doc: `docs/stories/US-004.md` (Approved — Gate 1, 2026-11-29)
 - record the posting date + seller-updated date going forward; found-again / last-seen tracking
 - `/stale` ranks by true days-on-market; days-observed fallback, labeled, for the pre-existing pool
 - pre-existing listings keep watched-only ages (posting dates unrecoverable without re-fetching)
