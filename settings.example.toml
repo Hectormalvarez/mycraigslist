@@ -1,0 +1,34 @@
+# mycraigslist settings — copy to settings.toml and fill in your values.
+# One file, every knob. No personal values live in code.
+
+[budget]
+max_price = 9500        # USD — your price ceiling
+max_miles = 120000      # odometer ceiling; listings over this are ignored
+
+[craigslist]
+# Paste the search URL from one of your saved Craigslist searches.
+# Example: https://sfbay.craigslist.org/search/cta?max_price=9500
+search_url = "https://sfbay.craigslist.org/search/cta"
+
+[polling]
+interval_minutes = 10   # minutes between checks
+jitter_seconds = 90     # random +- jitter added to each wait
+
+[telegram]
+bot_token = "123456:ABC..."   # from @BotFather
+chat_id = "123456789"         # your numeric chat id (@userinfobot tells you)
+
+[server]
+data_dir = "data"             # where cars.db lives
+
+# --- US-002 knobs (recognized once scoring lands; harmless now) ---
+[scoring]
+instant_score_threshold = 75  # 0-100; at or above pushes instantly
+
+[digest]
+hour = 9                      # local hour the daily digest fires
+max_items = 10                # top-N ranked listings per digest
+
+[quiet_hours]
+start = 23                    # no instant pushes 23:00 -> 07:00
+end = 7                       # quiet matches wait for the digest
