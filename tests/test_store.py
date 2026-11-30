@@ -90,7 +90,7 @@ def test_record_poll_roundtrip(tmp_path) -> None:
     (row_data,) = conn.execute(
         "SELECT search_url, http_status, changed FROM polls"
     ).fetchall()
-    assert row_data == ("https://x.test/s", 200, 1)
+    assert tuple(row_data) == ("https://x.test/s", 200, 1)
 
 
 def test_alert_queue_dedupes_and_retries(tmp_path) -> None:
