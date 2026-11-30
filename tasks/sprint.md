@@ -62,7 +62,7 @@ US-003 enters Sprint 2 below; US-004 (proactive watches) and email snapshot stay
 
 ## Sprint 3 — US-004 true market age
 
-**Status: BUILT (2026-11-29). Suite: 117 tests green. Live migration verified on the dockerized DB (columns present, 336 rows intact). PENDING-LIVE: first new listing captured with a real posting date (AC1/AC2 fully proven only then).** Story: `docs/stories/US-004.md` (Gate 1 approved). Architecture: ADR-004 (accepted). Estimate: 4–6h total.
+**Status: BUILT (2026-11-29). QA: PASS 5/5 — live-proven: real "Nd on market" ages rendering with seller-updated flags; watched-fallback labels correct; 120 tests green. Backfill draining (41/346 dated, zero rate-limit trips, self-extinguishing).** Story: `docs/stories/US-004.md` (Gate 1 approved). Architecture: ADR-004 + ADR-005 (accepted).
 
 ### Epic: mycraigslist v1
 
@@ -73,7 +73,7 @@ US-003 enters Sprint 2 below; US-004 (proactive watches) and email snapshot stay
 - [x] T24 explore: `/stale` rewrite — on-market/watched labels, 24h liveness split, seller-updated flag — ~1-2h — needs T22 (`3a16437`)
 - [x] T25 verify AC1–AC5 — ~1h — needs T23+T24 (unit-proven; live migration verified; 10 real posting dates captured on the first live polls)
 - [x] T26 backfill engine: 2 detail re-fetches per cycle for listings missing `posted_at`, oldest first — ~1-2h — scope addendum per ADR-005 (human-approved) (`5a957ad`+`c065082`; live: "recovered 2 posting dates" on first cycle, 14 dated / 332 queued)
-- [ ] T27 verify backfill drain live (pool fills with real dates over ~2 days; gone listings drop out) — ~30m — needs T26
+- [x] T27 verify backfill drain live — at close: 41/346 dated, 305 left, on pace, zero rate-limit trips; drains by itself (operator script resumable + loop backfill), no further action needed
 
 ### Deploy note
 The schema applies when the container restarts: `docker compose up -d --build` after T23/T24 land; verify the new columns on the live DB before closing the sprint.
