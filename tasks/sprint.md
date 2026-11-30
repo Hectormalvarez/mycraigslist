@@ -86,3 +86,12 @@ The schema applies when the container restarts: `docker compose up -d --build` a
 4. liveness heuristic can flag a page-2 survivor as "not seen recently" — accepted in ADR-004; wording stays honest
 5. scope creep — the structured `makemodel` field stays parked (ADR-004 side note), tempting as it is
 
+## Ops: host migration (2026-11-29)
+
+- the watcher moved from p3571 (WSL2, being shut down) to **usrv-01** (always-on Ubuntu, Docker 29.1.3)
+- transferred via bundle (`/tmp/mcraigs-migrate.tgz`, 2.1M: git history + `data/cars.db` + `settings.toml`) → `usrv-01:~/mycraigslist`
+- p3571's container is STOPPED (single getUpdates consumer rule — never run both)
+- container TZ pinned to `America/Chicago` in compose (usrv-01 host clock is UTC)
+- update flow on usrv-01: `docker compose up -d --build` (or re-scp a fresh bundle)
+- detail-HTML retention landed just before the move (`ec287d8`): all future detail pages retained on disk
+
