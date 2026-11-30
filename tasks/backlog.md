@@ -1,7 +1,7 @@
 # Backlog
 
 ## US-003 — Ask the watcher: on-demand explorer (drafted 2026-11-29)
-- story doc: `docs/stories/US-003.md` (Draft — awaiting Gate 1 review)
+- story doc: `docs/stories/US-003.md` (Approved — Gate 1, 2026-11-29)
 - `/stats` market snapshot, `/pricecuts` ranked cuts, `/stale` longest-sitting
 - misspelled model names grouped so stats aren't fragmented
 - answers readable at a glance in chat; owner's chat only
