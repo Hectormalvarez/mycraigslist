@@ -85,69 +85,89 @@ def setup(tmp_path) -> tuple[object, Settings]:
     return store.connect(tmp_path / "cars.db"), make_settings()
 
 
-def test_first_cycle_alerts_passing_listing_only(tmp_path) -> None:
+def seed(conn, settings, telegram, fetcher, listing_id="A", miles=80000):
+    """Install-day cycle: store the standing inventory silently (no alerts)."""
+    fetcher.pages["https://x.test/search"] = search_page(
+        row_html(listing_id, "2015 Subaru Outback", "$5,000")
+    )
+    fetcher.pages[f"https://x.test/view/d/a/{listing_id}"] = detail_page(miles)
+    return runner.run_once(conn, settings, telegram.client(), fetch_fn=fetcher)
+
+
+def test_cycle_alerts_passing_listing_only(tmp_path) -> None:
     fetcher, telegram = FakeFetcher(), CountingTelegram()
+    conn, settings = setup(tmp_path)
+    seed(conn, settings, telegram, fetcher)
+
     fetcher.pages["https://x.test/search"] = search_page(
         row_html("A", "2015 Subaru Outback", "$5,000"),
         row_html("B", "2020 truck", "$20,000"),
+        row_html("C", "2012 Honda Fit", "$6,500"),
     )
-    fetcher.pages["https://x.test/view/d/a/A"] = detail_page(80000)
-    conn, settings = setup(tmp_path)
-
+    fetcher.pages["https://x.test/view/d/a/C"] = detail_page(96000)
     stats = runner.run_once(conn, settings, telegram.client(), fetch_fn=fetcher)
 
     assert stats.alerts == 1
     assert stats.fresh == 2
     assert fetcher.calls.get("https://x.test/view/d/a/B", 0) == 0  # over price: no fetch
     assert len(telegram.posts) == 1
-    assert "2015 Subaru Outback" in telegram.posts[0]
-    assert "$5,000" in telegram.posts[0]
-    assert "80,000 mi" in telegram.posts[0]
+    assert "2012 Honda Fit" in telegram.posts[0]
+    assert "$6,500" in telegram.posts[0]
+    assert "96,000 mi" in telegram.posts[0]
     assert "owner" in telegram.posts[0]
 
 
 def test_unchanged_page_parses_and_alerts_nothing(tmp_path) -> None:
     fetcher, telegram = FakeFetcher(), CountingTelegram()
-    fetcher.pages["https://x.test/search"] = search_page(
-        row_html("A", "2015 Subaru Outback", "$5,000")
-    )
-    fetcher.pages["https://x.test/view/d/a/A"] = detail_page(80000)
     conn, settings = setup(tmp_path)
+    seed(conn, settings, telegram, fetcher)
 
+    page = search_page(
+        row_html("A", "2015 Subaru Outback", "$5,000"),
+        row_html("C", "2012 Honda Fit", "$6,500"),
+    )
+    fetcher.pages["https://x.test/search"] = page
+    fetcher.pages["https://x.test/view/d/a/C"] = detail_page(96000)
     runner.run_once(conn, settings, telegram.client(), fetch_fn=fetcher)
+
+    fetcher.pages["https://x.test/search"] = page  # identical: unchanged hash
     stats = runner.run_once(conn, settings, telegram.client(), fetch_fn=fetcher)
 
     assert stats.changed is False
     assert stats.fresh == 0
     assert stats.alerts == 0
-    assert len(telegram.posts) == 1  # only the first cycle's alert
+    assert len(telegram.posts) == 1  # only the new-posting alert
     (note,) = conn.execute("SELECT note FROM polls ORDER BY rowid DESC LIMIT 1").fetchone()
     assert note == "unchanged"
 
 
 def test_detail_says_over_miles_no_alert(tmp_path) -> None:
     fetcher, telegram = FakeFetcher(), CountingTelegram()
-    fetcher.pages["https://x.test/search"] = search_page(
-        row_html("A", "2015 Subaru Outback", "$5,000")
-    )
-    fetcher.pages["https://x.test/view/d/a/A"] = detail_page(500000)
     conn, settings = setup(tmp_path)
+    seed(conn, settings, telegram, fetcher)
 
+    fetcher.pages["https://x.test/search"] = search_page(
+        row_html("A", "2015 Subaru Outback", "$5,000"),
+        row_html("C", "2012 Honda Fit", "$6,500"),
+    )
+    fetcher.pages["https://x.test/view/d/a/C"] = detail_page(500000)
     stats = runner.run_once(conn, settings, telegram.client(), fetch_fn=fetcher)
 
     assert stats.alerts == 0
     assert telegram.posts == []
-    assert store.get_listing(conn, "A")["miles"] == 500000
+    assert store.get_listing(conn, "C")["miles"] == 500000
 
 
 def test_detail_fetch_failure_still_alerts_with_unknown_miles(tmp_path) -> None:
     fetcher, telegram = FakeFetcher(), CountingTelegram()
-    fetcher.pages["https://x.test/search"] = search_page(
-        row_html("A", "2015 Subaru Outback", "$5,000")
-    )
-    fetcher.errors["https://x.test/view/d/a/A"] = FetchError("network down")
     conn, settings = setup(tmp_path)
+    seed(conn, settings, telegram, fetcher)
 
+    fetcher.pages["https://x.test/search"] = search_page(
+        row_html("A", "2015 Subaru Outback", "$5,000"),
+        row_html("C", "2012 Honda Fit", "$6,500"),
+    )
+    fetcher.errors["https://x.test/view/d/a/C"] = FetchError("network down")
     stats = runner.run_once(conn, settings, telegram.client(), fetch_fn=fetcher)
 
     assert stats.alerts == 1
@@ -194,4 +214,30 @@ def test_sleep_seconds_stays_polite() -> None:
     jittered = dataclasses.replace(settings, jitter_seconds=90)
     values = [runner.sleep_seconds(jittered, rng) for _ in range(200)]
     assert all(510 <= v <= 690 for v in values)
+
+
+def test_first_poll_seeds_silently_then_alerts_new_postings(tmp_path) -> None:
+    fetcher, telegram = FakeFetcher(), CountingTelegram()
+    fetcher.pages["https://x.test/search"] = search_page(
+        row_html("A", "2015 Subaru Outback", "$5,000")
+    )
+    fetcher.pages["https://x.test/view/d/a/A"] = detail_page(80000)
+    conn, settings = setup(tmp_path)
+
+    stats = runner.run_once(conn, settings, telegram.client(), fetch_fn=fetcher)
+    assert stats.fresh == 1
+    assert stats.alerts == 0  # install-day inventory seeds silently
+    assert telegram.posts == []
+    assert store.get_listing(conn, "A") is not None
+
+    # a genuinely new posting appears next cycle
+    fetcher.pages["https://x.test/search"] = search_page(
+        row_html("A", "2015 Subaru Outback", "$5,000"),
+        row_html("C", "2012 Honda Fit", "$6,500"),
+    )
+    fetcher.pages["https://x.test/view/d/a/C"] = detail_page(96000)
+    stats = runner.run_once(conn, settings, telegram.client(), fetch_fn=fetcher)
+    assert stats.alerts == 1
+    assert len(telegram.posts) == 1
+    assert "2012 Honda Fit" in telegram.posts[0]
 

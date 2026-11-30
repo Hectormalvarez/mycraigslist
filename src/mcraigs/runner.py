@@ -80,6 +80,7 @@ def run_once(
     rows = parse_search_page(result.html)
     stats.changed = True
     stats.parsed = len(rows)
+    was_empty = conn.execute("SELECT COUNT(*) FROM listings").fetchone()[0] == 0
     fresh = store.upsert_listings(conn, rows)
     stats.fresh = len(fresh)
     store.record_poll(
@@ -92,9 +93,15 @@ def run_once(
         changed=True,
     )
 
-    for row in fresh:
-        if _consider(conn, settings, client, row, fetch_fn=fetch_fn):
-            stats.alerts += 1
+    # First poll after install: the whole current inventory is "fresh" by
+    # construction. Those are not newly posted cars - seed silently, alert
+    # only from the next posting onward.
+    if was_empty:
+        log.info("first poll: seeded %d existing listings without alerting", len(fresh))
+    else:
+        for row in fresh:
+            if _consider(conn, settings, client, row, fetch_fn=fetch_fn):
+                stats.alerts += 1
 
     _retry_and_watchdog(conn, settings, client)
     return stats
