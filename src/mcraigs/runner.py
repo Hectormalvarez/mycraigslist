@@ -12,10 +12,11 @@ import random
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 
 import httpx
 
-from mcraigs import filter as filt
+from mcraigs import digest, filter as filt
 from mcraigs import notify, poller, score as scorer, store
 from mcraigs.config import Settings, load_settings
 from mcraigs.parser import ListingRow, parse_detail_page, parse_search_page
@@ -237,6 +238,7 @@ def run(settings_path: str | None = None, *, sleep: Callable = time.sleep) -> No
     settings = load_settings(settings_path)
     conn = store.connect(settings.db_path)
     rng = random.Random()
+    last_digest_day = None
     with poller.make_client() as client:
         while True:
             stats = run_once(conn, settings, client)
@@ -250,6 +252,11 @@ def run(settings_path: str | None = None, *, sleep: Callable = time.sleep) -> No
                     stats.fresh,
                     stats.alerts,
                 )
+            now = datetime.now()
+            if digest.digest_due(now, settings.digest_hour, last_digest_day):
+                delivered = digest.send_digest(conn, settings, client)
+                last_digest_day = now.date()
+                log.info("digest: delivered %d listings", delivered)
             try:
                 sleep(sleep_seconds(settings, rng))
             except KeyboardInterrupt:
