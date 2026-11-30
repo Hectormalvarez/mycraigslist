@@ -40,17 +40,17 @@ US-003 enters Sprint 2 below; US-004 (proactive watches) and email snapshot stay
 
 ## Sprint 2 — US-003 ask-the-watcher explorer
 
-**Status: PLANNED (2026-11-29).** Story: `docs/stories/US-003.md` (Gate 1 approved). Architecture: ADR-003 (accepted). Estimate: 6–8h total.
+**Status: BUILT (2026-11-29).** Story: `docs/stories/US-003.md` (Gate 1 approved). Architecture: ADR-003 (accepted). Suite: 107 tests green.
 
 ### Epic: mycraigslist v1
 
 ### US-003 — on-demand explorer (weekend 3)
-- [ ] T15 store: `tg_state` table + offset get/set helpers — ~1h — no deps
-- [ ] T16 notify: `fetch_updates` short-poll `getUpdates` + owner-chat filter — ~1-2h — no deps
-- [ ] T17 explore: `stats_view` + title-derived model grouping (edit-distance ≤ 1) — ~2h — no deps
-- [ ] T18 explore: `pricecuts_view` + `stale_view` + "not enough data yet" fallback — ~1-2h — needs T17
-- [ ] T19 runner: ~30s tick loop, command dispatch, unknown-command reply, offset persistence — ~1-2h — needs T15+T16+T18
-- [ ] T20 verify AC1–AC6 (live: real Telegram round-trip; PENDING-LIVE items noted at close) — ~1h — needs T19
+- [x] T15 store: `tg_state` table + offset get/set helpers — ~1h — no deps (`dff6a93`)
+- [x] T16 notify: `fetch_updates` short-poll `getUpdates` + owner-chat filter — ~1-2h — no deps (`50a18b3`; non-message updates advance the offset without producing replies)
+- [x] T17 explore: `stats_view` + title-derived model grouping (edit-distance ≤ 1) — ~2h — no deps (`aaa474e`)
+- [x] T18 explore: `pricecuts_view` + `stale_view` + "not enough data yet" fallback — ~1-2h — needs T17 (`aaa474e`)
+- [x] T19 runner: ~30s tick loop, command dispatch, unknown-command reply, offset persistence — ~1-2h — needs T15+T16+T18 (`4fa228c`; `wait_with_ticks` swallows per-tick failures)
+- [x] T20 verify AC1–AC6 — ~1h — needs T19 (all six unit-proven; PENDING-LIVE: real Telegram round-trip — send `/stats` to the live bot)
 
 ## Sprint 2 risks
 
