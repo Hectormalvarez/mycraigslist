@@ -36,7 +36,63 @@ class CycleStats:
     parsed: int = 0
     fresh: int = 0
     alerts: int = 0
+    backfilled: int = 0
     error: str | None = None
+
+
+BACKFILL_PER_CYCLE = 2  # market-age re-fetches per cycle until the backlog drains (ADR-005)
+
+
+def _backfill_market_age(
+    conn,  # noqa: ANN001 - sqlite3.Connection
+    settings: Settings,
+    client: httpx.Client,
+    fetch_fn: Callable,
+) -> int:
+    """Re-read up to BACKFILL_PER_CYCLE detail pages that lack a posting date.
+
+    One-time catch-up for the pre-US-004 pool (ADR-005, owner-approved):
+    oldest listings first, and the backlog self-extinguishes - once every
+    row carries `posted_at`, this adds zero traffic. Permanent 404/410
+    marks the listing removed so it leaves the backlog; anything else
+    skips the row for this cycle.
+    """
+    pending = conn.execute(
+        "SELECT listing_id, url FROM listings"
+        " WHERE posted_at IS NULL AND removed_at IS NULL"
+        " ORDER BY first_seen LIMIT ?",
+        (BACKFILL_PER_CYCLE,),
+    ).fetchall()
+    filled = 0
+    for row in pending:
+        try:
+            result = fetch_fn(client, row["url"])
+            info = parse_detail_page(result.html)
+        except poller.FetchError as exc:
+            if getattr(exc, "status", None) in poller.PERMANENT_ERRORS:
+                store.update_listing(
+                    conn, row["listing_id"], removed_at=store.utcnow_iso()
+                )
+                log.info(
+                    "backfill: %s is gone (%s); marked removed",
+                    row["listing_id"],
+                    exc.status,
+                )
+            else:
+                log.warning("backfill fetch failed for %s: %s", row["listing_id"], exc)
+            continue
+        except Exception:  # noqa: BLE001 - one bad row must never kill the cycle
+            log.exception("backfill row failed unexpectedly; skipping")
+            continue
+        patch: dict[str, object] = {}
+        if info.posted_at is not None:
+            patch["posted_at"] = info.posted_at
+        if info.updated_at is not None:
+            patch["updated_at"] = info.updated_at
+        if patch:
+            store.update_listing(conn, row["listing_id"], **patch)
+            filled += 1
+    return filled
 
 
 def run_once(
@@ -49,6 +105,9 @@ def run_once(
 ) -> CycleStats:
     """One polite poll of the search page plus everything that follows it."""
     stats = CycleStats()
+    stats.backfilled = _backfill_market_age(conn, settings, client, fetch_fn)
+    if stats.backfilled:
+        log.info("backfill: recovered %d posting dates", stats.backfilled)
     try:
         result = fetch_fn(client, settings.search_url)
     except poller.FetchError as exc:

@@ -576,3 +576,108 @@ def test_detail_read_records_market_age_dates(tmp_path) -> None:
     ).fetchone()
     assert posted == "2026-11-18T10:00:00-0800"
     assert updated == "2026-11-24T09:00:00-0800"
+
+
+def dated_detail_page(day: str) -> str:
+    return (
+        "<html><head><title>old car</title></head><body>"
+        '<p class="postinginfo reveal">posted: '
+        f'<time class="date timeago" datetime="2026-11-{day}T10:00:00-0800">'
+        f"2026-11-{day} 10:00</time></p>"
+        "</body></html>"
+    )
+
+
+def seed_backlog(tmp_path, count: int = 3):
+    conn = store.connect(tmp_path / "cars.db")
+    for i in range(1, count + 1):
+        store.upsert_listings(
+            conn,
+            [
+                ListingRow(
+                    listing_id=f"PRE{i}",
+                    title=f"2015 car {i}",
+                    url=f"https://x.test/view/d/a/PRE{i}",
+                    price=7000,
+                    location="oakland",
+                    year=2015,
+                )
+            ],
+        )
+    for i, hour in enumerate(("21", "22", "23"), start=1):
+        conn.execute(
+            "UPDATE listings SET first_seen = ? WHERE listing_id = ?",
+            (f"2026-11-29T{hour}:00:00+00:00", f"PRE{i}"),
+        )
+    conn.commit()
+    return conn
+
+
+def test_backfill_fills_two_oldest_per_cycle(tmp_path) -> None:
+    conn = seed_backlog(tmp_path)
+    settings = make_settings()
+    fetcher = FakeFetcher()
+    fetcher.pages[settings.search_url] = search_page()  # quiet search page
+    fetcher.pages["https://x.test/view/d/a/PRE1"] = dated_detail_page("10")
+    fetcher.pages["https://x.test/view/d/a/PRE2"] = dated_detail_page("12")
+    # PRE3 has no page: an unexpected fetch error must skip, not crash
+    ok_client = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(200, json={"ok": True})
+        )
+    )
+    stats = runner.run_once(conn, settings, ok_client, fetch_fn=fetcher, quiet=True)
+    assert stats.backfilled == 2  # the cap holds even with 3 in the backlog
+    rows = {
+        r["listing_id"]: r["posted_at"]
+        for r in conn.execute("SELECT listing_id, posted_at FROM listings")
+    }
+    assert rows["PRE1"] == "2026-11-10T10:00:00-0800"  # oldest first
+    assert rows["PRE2"] == "2026-11-12T10:00:00-0800"
+    assert rows["PRE3"] is None  # waits for a later cycle
+
+
+def test_backfill_marks_permanently_gone_listings_removed(tmp_path) -> None:
+    conn = seed_backlog(tmp_path)
+    settings = make_settings()
+    fetcher = FakeFetcher()
+    fetcher.pages[settings.search_url] = search_page()
+    fetcher.errors["https://x.test/view/d/a/PRE1"] = FetchError(
+        "404 for https://x.test/view/d/a/PRE1 - not retrying", status=404
+    )
+    fetcher.pages["https://x.test/view/d/a/PRE2"] = dated_detail_page("12")
+    ok_client = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(200, json={"ok": True})
+        )
+    )
+    stats = runner.run_once(conn, settings, ok_client, fetch_fn=fetcher, quiet=True)
+    assert stats.backfilled == 1
+    (removed, posted) = conn.execute(
+        "SELECT removed_at, posted_at FROM listings WHERE listing_id = 'PRE1'"
+    ).fetchone()
+    assert removed is not None  # gone listings leave the backlog
+    assert posted is None
+
+
+def test_backfill_skips_transient_failures(tmp_path) -> None:
+    conn = seed_backlog(tmp_path)
+    settings = make_settings()
+    fetcher = FakeFetcher()
+    fetcher.pages[settings.search_url] = search_page()
+    fetcher.errors["https://x.test/view/d/a/PRE1"] = FetchError(
+        "giving up on https://x.test/view/d/a/PRE1 after 3 attempts: 503"
+    )
+    fetcher.pages["https://x.test/view/d/a/PRE2"] = dated_detail_page("12")
+    ok_client = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(200, json={"ok": True})
+        )
+    )
+    stats = runner.run_once(conn, settings, ok_client, fetch_fn=fetcher, quiet=True)
+    assert stats.backfilled == 1
+    (removed, posted) = conn.execute(
+        "SELECT removed_at, posted_at FROM listings WHERE listing_id = 'PRE1'"
+    ).fetchone()
+    assert removed is None  # transient: retried on a later cycle, not removed
+    assert posted is None
