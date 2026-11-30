@@ -16,7 +16,7 @@ from datetime import datetime
 
 import httpx
 
-from mcraigs import digest, filter as filt
+from mcraigs import digest, explore, filter as filt
 from mcraigs import notify, poller, score as scorer, store
 from mcraigs.config import Settings, load_settings
 from mcraigs.parser import ListingRow, parse_detail_page, parse_search_page
@@ -25,6 +25,9 @@ from mcraigs.pool import pool_stats_from_store
 log = logging.getLogger(__name__)
 
 WATCHDOG_THRESHOLD = 3  # consecutive changed-but-unparsable polls before screaming
+TICK_SECONDS = 30.0  # command-reply latency bound (US-003 AC1: one minute)
+OFFSET_KEY = "last_update_id"  # tg_state row that survives restarts (ADR-003)
+USAGE_REPLY = "I answer /stats, /pricecuts, and /stale - try one."
 
 
 @dataclass
@@ -260,6 +263,65 @@ def sleep_seconds(
     return max(30.0, base_minutes * 60 + jitter)
 
 
+def wait_with_ticks(
+    total_seconds: float,
+    sleep: Callable[[float], None],
+    on_tick: Callable[[], None],
+) -> None:
+    """Sleep in short ticks, draining owner commands between naps (ADR-003).
+
+    One long sleep would leave commands unanswered for up to half an hour;
+    ticks keep reply latency near TICK_SECONDS without touching the poll
+    cadence math. A failing tick is logged and the waiting continues - the
+    same survive-anything rule as poll cycles.
+    """
+    remaining = total_seconds
+    while remaining > 0:
+        try:
+            on_tick()
+        except Exception:  # noqa: BLE001 - a bad tick must never kill the loop
+            log.exception("command tick failed; continuing")
+        nap = min(TICK_SECONDS, remaining)
+        sleep(nap)
+        remaining -= nap
+
+
+def _handle_commands(
+    conn,  # noqa: ANN001 - sqlite3.Connection
+    settings: Settings,
+    client: httpx.Client,
+) -> None:
+    """Drain inbound Telegram messages once and reply to owner commands.
+
+    Owner-only: any other chat is ignored without a reply (US-003 AC5).
+    Replies send once; a failed reply is logged, not queued - the alerts
+    retry machinery stays reserved for alerts (ADR-003).
+    """
+    offset = int(store.get_state(conn, OFFSET_KEY) or 0)
+    updates, next_offset = notify.fetch_updates(client, settings.bot_token, offset)
+    if next_offset != offset:
+        store.set_state(conn, OFFSET_KEY, str(next_offset))
+    owner_id = int(settings.chat_id)
+    for update in updates:
+        if update.chat_id != owner_id:
+            continue
+        text = update.text.strip().lower()
+        if not text.startswith("/"):
+            continue
+        if text.startswith("/stats"):
+            reply = explore.stats_view(conn, settings.max_price, settings.max_miles)
+        elif text.startswith("/pricecuts"):
+            reply = explore.pricecuts_view(conn)
+        elif text.startswith("/stale"):
+            reply = explore.stale_view(conn)
+        else:
+            reply = USAGE_REPLY
+        try:
+            notify.send_message(client, settings.bot_token, settings.chat_id, reply)
+        except (notify.SendMessageError, httpx.HTTPError) as exc:
+            log.warning("command reply failed: %s", exc)
+
+
 def run(
     settings_path: str | None = None,
     *,
@@ -302,7 +364,11 @@ def run(
                 # loop. Log with traceback and keep watching.
                 log.exception("cycle failed; continuing")
             try:
-                sleep(sleep_seconds(settings, rng, now=now))
+                wait_with_ticks(
+                    sleep_seconds(settings, rng, now=now),
+                    sleep,
+                    lambda: _handle_commands(conn, settings, client),
+                )
             except KeyboardInterrupt:
                 log.info("stopping")
                 return

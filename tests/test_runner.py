@@ -9,6 +9,7 @@ import httpx
 
 from mcraigs import runner, store
 from mcraigs.config import Settings
+from mcraigs.parser import ListingRow
 from mcraigs.poller import FetchError, FetchResult, content_hash
 
 
@@ -387,3 +388,144 @@ def test_first_poll_seeds_silently_then_alerts_new_postings(tmp_path) -> None:
     assert len(telegram.posts) == 1
     assert "2012 Honda Fit" in telegram.posts[0]
 
+
+
+def tg_drain_client(batches: list[list[dict]]):
+    """getUpdates returns batches in order (empty after exhaustion); records offsets and send texts."""
+    calls = {"n": 0}
+    offsets: list[str] = []
+    sent: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/getUpdates"):
+            offsets.append(str(request.url.params["offset"]))
+            index = calls["n"]
+            calls["n"] += 1
+            batch = batches[index] if index < len(batches) else []
+            return httpx.Response(200, json={"ok": True, "result": batch})
+        sent.append(json.loads(request.content)["text"])
+        return httpx.Response(200, json={"ok": True})
+
+    return httpx.Client(transport=httpx.MockTransport(handler)), sent, offsets
+
+
+def seeded_conn(tmp_path):
+    conn = store.connect(tmp_path / "cars.db")
+    store.upsert_listings(
+        conn,
+        [
+            ListingRow(
+                listing_id="A",
+                title="2015 Honda Civic",
+                url="https://x.test/view/d/a/A",
+                price=8000,
+                location="oakland",
+                year=2015,
+            )
+        ],
+    )
+    return conn
+
+
+def test_owner_command_gets_answer_and_offset_persists(tmp_path) -> None:
+    conn = seeded_conn(tmp_path)
+    client, sent, offsets = tg_drain_client(
+        [[{"update_id": 5, "message": {"chat": {"id": 123456789}, "text": "/stats"}}]]
+    )
+    runner._handle_commands(conn, make_settings(), client)
+    assert len(sent) == 1
+    assert "listings collected" in sent[0]
+    assert offsets == ["0"]
+    assert store.get_state(conn, runner.OFFSET_KEY) == "6"
+
+    runner._handle_commands(conn, make_settings(), client)
+    assert offsets[-1] == "6"  # resume point: no replay after restart
+    assert len(sent) == 1
+
+
+def test_strangers_are_ignored_ac5(tmp_path) -> None:
+    conn = seeded_conn(tmp_path)
+    client, sent, _ = tg_drain_client(
+        [
+            [
+                {"update_id": 1, "message": {"chat": {"id": 999}, "text": "/stats"}},
+                {
+                    "update_id": 2,
+                    "message": {"chat": {"id": 123456789}, "text": "/stats"},
+                },
+            ]
+        ]
+    )
+    runner._handle_commands(conn, make_settings(), client)
+    assert len(sent) == 1  # exactly one reply: the owner's
+
+
+def test_unknown_command_gets_usage_reply(tmp_path) -> None:
+    conn = seeded_conn(tmp_path)
+    client, sent, _ = tg_drain_client(
+        [[{"update_id": 3, "message": {"chat": {"id": 123456789}, "text": "/help"}}]]
+    )
+    runner._handle_commands(conn, make_settings(), client)
+    assert sent == [runner.USAGE_REPLY]
+
+
+def test_plain_text_gets_no_reply(tmp_path) -> None:
+    conn = seeded_conn(tmp_path)
+    client, sent, _ = tg_drain_client(
+        [[{"update_id": 4, "message": {"chat": {"id": 123456789}, "text": "hello bot"}}]]
+    )
+    runner._handle_commands(conn, make_settings(), client)
+    assert sent == []
+
+
+def test_pricecuts_and_stale_dispatch(tmp_path) -> None:
+    conn = seeded_conn(tmp_path)
+    client, sent, _ = tg_drain_client(
+        [
+            [
+                {
+                    "update_id": 7,
+                    "message": {"chat": {"id": 123456789}, "text": "/pricecuts"},
+                },
+                {
+                    "update_id": 8,
+                    "message": {"chat": {"id": 123456789}, "text": "/STALE"},
+                },
+            ]
+        ]
+    )
+    runner._handle_commands(conn, make_settings(), client)
+    assert len(sent) == 2
+    assert "price cut" in sent[0]
+    assert "longest-sitting" in sent[1]
+
+
+def test_wait_with_ticks_slices_and_swallows_tick_errors() -> None:
+    naps: list[float] = []
+    ticks = {"n": 0}
+
+    def fake_sleep(seconds: float) -> None:
+        naps.append(seconds)
+
+    def bad_tick() -> None:
+        ticks["n"] += 1
+        raise RuntimeError("boom")
+
+    runner.wait_with_ticks(95.0, fake_sleep, bad_tick)
+    assert naps == [30.0, 30.0, 30.0, 5.0]
+    assert ticks["n"] == 4
+
+
+def test_wait_with_ticks_zero_total_does_nothing() -> None:
+    naps: list[float] = []
+    ticks = {"n": 0}
+
+    def fake_sleep(seconds: float) -> None:
+        naps.append(seconds)
+
+    def tick() -> None:
+        ticks["n"] += 1
+
+    runner.wait_with_ticks(0.0, fake_sleep, tick)
+    assert naps == []
+    assert ticks["n"] == 0
