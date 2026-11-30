@@ -49,6 +49,13 @@ def test_format_alert_includes_seller_type() -> None:
     assert "owner" in notify.format_alert(listing)
 
 
+def test_format_alert_carries_score_when_given() -> None:
+    plain = notify.format_alert(make_listing())
+    assert "score" not in plain
+    scored = notify.format_alert(make_listing(), score_value=82)
+    assert "score 82/100" in scored
+
+
 def test_send_message_raises_on_refusal() -> None:
     client = client_with(
         lambda request: httpx.Response(200, json={"ok": False, "description": "bad token"})

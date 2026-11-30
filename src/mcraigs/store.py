@@ -55,6 +55,15 @@ CREATE TABLE IF NOT EXISTS alerts (
     sent_at    TEXT,
     PRIMARY KEY (listing_id, channel)
 );
+
+CREATE TABLE IF NOT EXISTS digest_items (
+    listing_id TEXT NOT NULL,
+    day        TEXT NOT NULL,
+    score      INTEGER,
+    payload    TEXT NOT NULL,
+    sent_at    TEXT,
+    PRIMARY KEY (listing_id, day)
+);
 """
 
 _ALERT_MAX_ATTEMPTS = 10
@@ -247,3 +256,41 @@ def alert_gave_up(conn: sqlite3.Connection, listing_id: str, channel: str) -> bo
         (listing_id, channel),
     ).fetchone()
     return attempts >= _ALERT_MAX_ATTEMPTS
+
+
+def queue_digest(
+    conn: sqlite3.Connection,
+    listing_id: str,
+    score_value: int | None,
+    payload: str,
+    day: str | None = None,
+) -> bool:
+    """File one listing into today's digest; False when already filed today."""
+    day = day or utcnow_iso()[:10]
+    cursor = conn.execute(
+        "INSERT OR IGNORE INTO digest_items (listing_id, day, score, payload)"
+        " VALUES (?, ?, ?, ?)",
+        (listing_id, day, score_value, payload),
+    )
+    conn.commit()
+    return cursor.rowcount == 1
+
+
+def pending_digest(conn: sqlite3.Connection, day: str | None = None) -> list[sqlite3.Row]:
+    """Today's undelivered digest items, best score first."""
+    day = day or utcnow_iso()[:10]
+    return conn.execute(
+        "SELECT listing_id, day, score, payload FROM digest_items"
+        " WHERE day = ? AND sent_at IS NULL ORDER BY score DESC, rowid",
+        (day,),
+    ).fetchall()
+
+
+def mark_digest_sent(
+    conn: sqlite3.Connection, listing_id: str, day: str, sent_at: str | None = None
+) -> None:
+    conn.execute(
+        "UPDATE digest_items SET sent_at = ? WHERE listing_id = ? AND day = ?",
+        (sent_at or utcnow_iso(), listing_id, day),
+    )
+    conn.commit()

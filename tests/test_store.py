@@ -9,8 +9,11 @@ from mcraigs.store import (
     connect,
     get_listing,
     mark_alert_sent,
+    mark_digest_sent,
     pending_alerts,
+    pending_digest,
     queue_alert,
+    queue_digest,
     record_poll,
     update_listing,
     upsert_listings,
@@ -106,3 +109,21 @@ def test_alert_queue_dedupes_and_retries(tmp_path) -> None:
     mark_alert_sent(conn, "A", "telegram")
     assert pending_alerts(conn) == []
     assert conn.execute("SELECT status FROM alerts").fetchone()[0] == "sent"
+
+
+def test_digest_queue_dedupes_per_day_and_ranks(tmp_path) -> None:
+    conn = connect(tmp_path / "cars.db")
+    assert queue_digest(conn, "A", 40, "payload-a") is True
+    assert queue_digest(conn, "A", 40, "payload-a") is False  # same day: filed
+    queue_digest(conn, "B", 60, "payload-b")
+    queue_digest(conn, "C", 20, "payload-c")
+
+    pending = pending_digest(conn)
+    assert [r["listing_id"] for r in pending] == ["B", "A", "C"]  # score DESC
+
+    mark_digest_sent(conn, "B", pending[0]["day"])
+    remaining = pending_digest(conn)
+    assert [r["listing_id"] for r in remaining] == ["A", "C"]
+
+    queue_digest(conn, "A", 55, "payload-a2", day="2026-12-01")  # next day: new slot
+    assert len(pending_digest(conn, day="2026-12-01")) == 1

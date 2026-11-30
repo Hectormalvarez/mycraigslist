@@ -16,9 +16,10 @@ from dataclasses import dataclass
 import httpx
 
 from mcraigs import filter as filt
-from mcraigs import notify, poller, store
+from mcraigs import notify, poller, score as scorer, store
 from mcraigs.config import Settings, load_settings
 from mcraigs.parser import ListingRow, parse_detail_page, parse_search_page
+from mcraigs.pool import pool_stats_from_store
 
 log = logging.getLogger(__name__)
 
@@ -96,11 +97,12 @@ def run_once(
     # First poll after install: the whole current inventory is "fresh" by
     # construction. Those are not newly posted cars - seed silently, alert
     # only from the next posting onward.
+    pool = pool_stats_from_store(conn)
     if was_empty:
         log.info("first poll: seeded %d existing listings without alerting", len(fresh))
     else:
         for row in fresh:
-            if _consider(conn, settings, client, row, fetch_fn=fetch_fn):
+            if _consider(conn, settings, client, row, pool, fetch_fn=fetch_fn):
                 stats.alerts += 1
 
     _retry_and_watchdog(conn, settings, client)
@@ -112,6 +114,7 @@ def _consider(
     settings: Settings,
     client: httpx.Client,
     row: ListingRow,
+    pool,  # noqa: ANN001 - mcraigs.pool.PoolStats
     *,
     fetch_fn: Callable,
 ) -> bool:
@@ -121,6 +124,10 @@ def _consider(
     detail-page fetch to learn its miles. If that fetch fails, the alert still
     goes out marked 'mileage n/a' — unknown is not the same as over-budget,
     and a lost car is worse than a noisy alert.
+
+    Scoring gate (ADR-002): at/above threshold pushes instantly; below files
+    into the digest. An unreliable pool means threshold-only mode - the
+    listing pushes without a score (US-002 AC5).
     """
     if not filt.passes_price(row.price, settings.max_price):
         return False
@@ -149,8 +156,26 @@ def _consider(
         and filt.passes_miles(listing["miles"], settings.max_miles)
     ):
         return False
+
+    listing_score = scorer.score(listing, pool, settings.scoring)
+    if (
+        listing_score is not None
+        and listing_score < settings.scoring.instant_score_threshold
+    ):
+        store.queue_digest(
+            conn,
+            row.listing_id,
+            listing_score,
+            notify.format_alert(listing, listing_score),
+        )
+        return False
     return notify.queue_and_deliver(
-        conn, listing, client, settings.bot_token, settings.chat_id
+        conn,
+        listing,
+        client,
+        settings.bot_token,
+        settings.chat_id,
+        score_value=listing_score,
     )
 
 

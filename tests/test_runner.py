@@ -203,6 +203,69 @@ def test_watchdog_fires_once_per_drift_episode(tmp_path) -> None:
     assert len(telegram.posts) == 1  # streak reset: no repeat screaming
 
 
+def test_below_gate_listing_files_into_digest(tmp_path) -> None:
+    fetcher, telegram = FakeFetcher(), CountingTelegram()
+    conn, settings = setup(tmp_path)
+    # 31-row seed = reliable pool = the scoring gate engages
+    fetcher.pages["https://x.test/search"] = search_page(
+        *[row_html(f"s{i}", f"2013 car {i}", f"${3000 + i * 200}") for i in range(31)]
+    )
+    runner.run_once(conn, settings, telegram.client(), fetch_fn=fetcher)
+
+    fetcher.pages["https://x.test/search"] = search_page(
+        *[row_html(f"s{i}", f"2013 car {i}", f"${3000 + i * 200}") for i in range(31)],
+        row_html("C", "2012 Honda Fit", "$6,500"),
+    )
+    fetcher.pages["https://x.test/view/d/a/C"] = detail_page(96000)
+    stats = runner.run_once(conn, settings, telegram.client(), fetch_fn=fetcher)
+
+    assert stats.alerts == 0
+    assert telegram.posts == []
+    items = conn.execute(
+        "SELECT listing_id, score FROM digest_items"
+    ).fetchall()
+    assert len(items) == 1
+    assert items[0]["listing_id"] == "C"
+    assert items[0]["score"] < settings.scoring.instant_score_threshold
+
+
+def test_above_gate_listing_pushes_with_score(tmp_path) -> None:
+    fetcher, telegram = FakeFetcher(), CountingTelegram()
+    conn, settings = setup(tmp_path)
+    fetcher.pages["https://x.test/search"] = search_page(
+        *[row_html(f"s{i}", f"2013 car {i}", f"${3000 + i * 200}") for i in range(31)]
+    )
+    runner.run_once(conn, settings, telegram.client(), fetch_fn=fetcher)
+
+    fetcher.pages["https://x.test/search"] = search_page(
+        *[row_html(f"s{i}", f"2013 car {i}", f"${3000 + i * 200}") for i in range(31)],
+        row_html("D", "2014 Civic one owner", "$3,200"),
+    )
+    fetcher.pages["https://x.test/view/d/a/D"] = detail_page(96000)
+    stats = runner.run_once(conn, settings, telegram.client(), fetch_fn=fetcher)
+
+    assert stats.alerts == 1
+    assert len(telegram.posts) == 1
+    assert "score" in telegram.posts[0]
+    assert conn.execute("SELECT COUNT(*) FROM digest_items").fetchone()[0] == 0
+
+
+def test_unreliable_pool_pushes_without_score(tmp_path) -> None:
+    fetcher, telegram = FakeFetcher(), CountingTelegram()
+    conn, settings = setup(tmp_path)
+    seed(conn, settings, telegram, fetcher)  # 1 listing: pool unreliable
+
+    fetcher.pages["https://x.test/search"] = search_page(
+        row_html("A", "2015 Subaru Outback", "$5,000"),
+        row_html("C", "2012 Honda Fit", "$6,500"),
+    )
+    fetcher.pages["https://x.test/view/d/a/C"] = detail_page(96000)
+    stats = runner.run_once(conn, settings, telegram.client(), fetch_fn=fetcher)
+
+    assert stats.alerts == 1  # threshold-only fallback (AC5)
+    assert "score" not in telegram.posts[0]
+
+
 def test_sleep_seconds_stays_polite() -> None:
     import dataclasses
 
