@@ -3,13 +3,13 @@
 ## Epic: mycraigslist v1
 
 ### US-001 — threshold alerts (weekend 1)
-- [ ] T1 scaffold + config — ~1h — no deps
-- [ ] T2 poller (fetch, hash, backoff) — ~1-2h — needs T1
-- [ ] T3 parser (HTML -> rows) — ~2h — needs T2
-- [ ] T4 store (SQLite, WAL) — ~1-2h — needs T3
-- [ ] T5 new-listing detection + thresholds — ~1h — needs T4
-- [ ] T6 Telegram sender + retry — ~1-2h — needs T5
-- [ ] T7 runner loop + watchdog — ~1h — needs T6
+- [x] T1 scaffold + config — ~1h — no deps
+- [x] T2 poller (fetch, hash, backoff) — ~1-2h — needs T1
+- [x] T3 parser (HTML -> rows) — ~2h — needs T2
+- [x] T4 store (SQLite, WAL) — ~1-2h — needs T3
+- [x] T5 new-listing detection + thresholds — ~1h — needs T4
+- [x] T6 Telegram sender + retry — ~1-2h — needs T5
+- [x] T7 runner loop + watchdog — ~1h — needs T6
 - [ ] T8 verify acceptance criteria — ~1h — needs T7
 
 ### US-002 — scoring + gate + rhythm (weekend 2, queued behind T8)

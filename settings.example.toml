@@ -7,8 +7,13 @@ max_miles = 120000      # odometer ceiling; listings over this are ignored
 
 [craigslist]
 # Paste the search URL from one of your saved Craigslist searches.
-# Example: https://sfbay.craigslist.org/search/cta?max_price=9500
-search_url = "https://sfbay.craigslist.org/search/cta"
+# Put Craigslist's own filters in the URL — they run server-side and keep
+# your footprint small. Example:
+#   https://sfbay.craigslist.org/sby/cta?max_price=9500&max_auto_miles=120000
+# Narrower area + filters = fewer fetched pages. The watcher fetches a detail
+# page per new candidate to read the odometer, so a wide "everything" search
+# means real request volume. Your saved search URL already does this right.
+search_url = "https://sfbay.craigslist.org/search/sby/cta?max_price=9500&max_auto_miles=120000"
 
 [polling]
 interval_minutes = 10   # minutes between checks
