@@ -108,6 +108,7 @@ class DetailInfo:
     title_status: str | None = None
     price: int | None = None
     posted_at: str | None = None
+    updated_at: str | None = None
 
 
 _ODOMETER_RE = re.compile(r"odometer:\s*([\d,]+)", re.I)
@@ -138,10 +139,20 @@ def parse_detail_page(html: str) -> DetailInfo:
     price_el = soup.select_one(".price")
     posted_el = soup.select_one("time.date")
 
+    # Seller edits add an "updated:" line to .postinginfos; pages that were
+    # never edited have none. Absent or malformed -> None, never an exception.
+    updated_at: str | None = None
+    for info_p in soup.select(".postinginfo"):
+        if info_p.get_text(" ", strip=True).lower().startswith("updated:"):
+            updated_el = info_p.select_one("time.date")
+            updated_at = updated_el.get("datetime") if updated_el else None
+            break
+
     return DetailInfo(
         miles=miles,
         seller_type=seller_type,
         title_status=title_status.group(1).strip() if title_status else None,
         price=parse_price(price_el.get_text(strip=True)) if price_el else None,
         posted_at=posted_el.get("datetime") if posted_el else None,
+        updated_at=updated_at,
     )

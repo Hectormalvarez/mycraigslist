@@ -114,3 +114,31 @@ def test_rows_are_frozen_dataclasses() -> None:
     assert isinstance(rows[0], ListingRow)
     with pytest.raises(Exception):  # noqa: B017 - frozen dataclass immutability
         rows[0].price = 1  # type: ignore[misc]
+
+
+def test_detail_fixture_with_updated_line_parses_both_dates() -> None:
+    info = parse_detail_page(
+        (Path(__file__).parent / "fixtures" / "detail_page_updated.html").read_text()
+    )
+    assert info.posted_at == "2026-11-29T15:53:37-0800"
+    assert info.updated_at == "2026-11-30T10:00:00-0800"
+
+
+def test_detail_without_updated_line_has_none() -> None:
+    info = parse_detail_page(
+        (Path(__file__).parent / "fixtures" / "detail_page.html").read_text()
+    )
+    assert info.posted_at == "2026-11-29T15:53:37-0800"
+    assert info.updated_at is None
+
+
+def test_malformed_updated_line_never_raises() -> None:
+    html = (
+        "<html><head><title>car</title></head><body>"
+        '<p id="display-date"><time class="date" datetime="2026-11-29T15:53:37-0800">x</time></p>'
+        '<div class="postinginfos"><p class="postinginfo">updated: </p></div>'
+        "</body></html>"
+    )
+    info = parse_detail_page(html)
+    assert info.posted_at == "2026-11-29T15:53:37-0800"
+    assert info.updated_at is None
