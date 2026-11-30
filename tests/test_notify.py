@@ -110,6 +110,57 @@ def test_gave_up_alerts_are_skipped_not_hammered(tmp_path) -> None:
     assert calls["n"] == 0
 
 
+def test_connection_level_failure_counts_as_failed_send(tmp_path) -> None:
+    """Code-review blocker regression: ConnectError must not crash the caller."""
+    conn = store.connect(tmp_path / "cars.db")
+    store.queue_alert(conn, "A", "telegram", "payload-a")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("network down mid-outage")
+
+    assert notify.deliver_pending(conn, client_with(handler), "TOK", "123") == 0
+    (attempts,) = conn.execute("SELECT attempts FROM alerts").fetchone()
+    assert attempts == 1  # counted, queued, and the loop is still alive
+    assert len(store.pending_alerts(conn)) == 1
+
+
+def test_exhausted_alert_fires_one_meta_notice(tmp_path) -> None:
+    conn = store.connect(tmp_path / "cars.db")
+    store.queue_alert(conn, "A", "telegram", "payload-a")
+
+    failing = client_with(lambda request: httpx.Response(500, text="down"))
+    for _ in range(10):
+        notify.deliver_pending(conn, failing, "TOK", "123456789")
+
+    meta = conn.execute(
+        "SELECT listing_id, payload FROM alerts WHERE listing_id LIKE 'meta:%'"
+    ).fetchall()
+    assert len(meta) == 1  # exactly one notice, queued during the outage
+    assert "stopped retrying" in meta[0]["payload"]
+
+    # when the network returns, the notice itself gets delivered
+    posts: list = []
+
+    def ok_handler(request: httpx.Request) -> httpx.Response:
+        import json
+
+        posts.append(json.loads(request.content)["text"])
+        return httpx.Response(200, json={"ok": True})
+
+    notify.deliver_pending(conn, client_with(ok_handler), "TOK", "123456789")
+    assert len(posts) == 1
+    assert "stopped retrying" in posts[0]
+
+    # and never meta about meta: delivering the notice again queues nothing
+    failing2 = client_with(lambda request: httpx.Response(500, text="down"))
+    for _ in range(10):
+        notify.deliver_pending(conn, failing2, "TOK", "123456789")
+    meta_again = conn.execute(
+        "SELECT COUNT(*) FROM alerts WHERE listing_id LIKE 'meta:%'"
+    ).fetchone()[0]
+    assert meta_again == 1
+
+
 def test_queue_and_deliver_roundtrip(tmp_path) -> None:
     conn = store.connect(tmp_path / "cars.db")
     calls = {"n": 0}

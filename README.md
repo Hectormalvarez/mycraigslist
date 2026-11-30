@@ -14,6 +14,9 @@ Personal Craigslist used-car deal watcher. Polls one Craigslist search on a poli
 
 Alerts land in Telegram; data lands in `data/cars.db`.
 
+> Tip: launch with `nohup .venv/bin/python -m mcraigs >> watcher.log 2>&1 &` —
+> the double `>>` appends across restarts instead of wiping the log.
+
 ## Politeness (why this isn't abusive)
 
 One list-page fetch per interval (default ~10 min) plus one detail fetch per *new* listing that passes your price filter — the same listings you would open manually while checking your saved search. Requests carry jitter and back off on rate limits. The whole budget stays in the low hundreds of requests per day.

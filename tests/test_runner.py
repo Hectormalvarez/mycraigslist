@@ -267,6 +267,43 @@ def test_unreliable_pool_pushes_without_score(tmp_path) -> None:
     assert "score" not in telegram.posts[0]
 
 
+def test_run_loop_survives_unexpected_errors(tmp_path) -> None:
+    """Code-review blocker regression: one bad cycle must not kill the loop."""
+    settings_file = tmp_path / "settings.toml"
+    settings_file.write_text(
+        "\n".join(
+            [
+                "[budget]",
+                "max_price = 9500",
+                "max_miles = 150000",
+                "[craigslist]",
+                'search_url = "https://x.test/search"',
+                "[polling]",
+                "interval_minutes = 1",
+                "[telegram]",
+                'bot_token = "123456:TESTTOKEN"',
+                'chat_id = "123456789"',
+                "[server]",
+                f'data_dir = "{tmp_path / "data"}"',
+            ]
+        )
+        + "\n"
+    )
+
+    calls = {"n": 0}
+
+    def fetch_fn(client, url, **kwargs):  # unexpected, NOT a FetchError
+        calls["n"] += 1
+        raise RuntimeError("unexpected blow-up")
+
+    def sleep(seconds: float) -> None:
+        if calls["n"] >= 2:
+            raise KeyboardInterrupt  # stop after proving survival
+
+    runner.run(str(settings_file), sleep=sleep, fetch_fn=fetch_fn)  # must not raise
+    assert calls["n"] == 2  # cycle 1 blew up, cycle 2 still ran
+
+
 def test_sleep_seconds_stays_polite() -> None:
     import dataclasses
 

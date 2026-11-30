@@ -80,7 +80,7 @@ def test_unpriced_and_yearless_rows_are_handled(tmp_path) -> None:
     stats = pool_stats_from_store(conn)
     assert stats.priced == 31  # unpriced excluded; yearless-but-priced counted
     assert "2012-2017" in stats.era_prices
-    assert stats.era_prices.get("2012-2017") is not None
+    assert len(stats.era_prices["2012-2017"]) == 30  # yearless row skipped for era
 
 
 def test_price_percentile_ranks_within_era(tmp_path) -> None:

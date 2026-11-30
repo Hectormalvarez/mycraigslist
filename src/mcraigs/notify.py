@@ -8,13 +8,13 @@ the store and are retried every loop, so an outage never loses a car.
 from __future__ import annotations
 
 import html
-import json
 
 import httpx
 
 from mcraigs import store
 
 TELEGRAM_API = "https://api.telegram.org"
+TELEGRAM_CHANNEL = "telegram"
 
 
 class SendMessageError(Exception):
@@ -44,12 +44,21 @@ def format_alert(listing: dict, score_value: int | None = None) -> str:
 def send_message(
     client: httpx.Client, bot_token: str, chat_id: str, text: str
 ) -> None:
-    """POST one message to the Telegram Bot API; raise on any rejection."""
+    """POST one message to the Telegram Bot API; raise on any rejection.
+
+    Connection-level failures (DNS, refused, timeout) are converted to
+    SendMessageError here - the single choke point - so callers' retry
+    logic only ever has to handle one exception type. Without this, a
+    network blip would crash the run loop (found in code review).
+    """
     url = f"{TELEGRAM_API}/bot{bot_token}/sendMessage"
-    response = client.post(
-        url,
-        json={"chat_id": int(chat_id), "text": text},
-    )
+    try:
+        response = client.post(
+            url,
+            json={"chat_id": int(chat_id), "text": text},
+        )
+    except httpx.HTTPError as exc:
+        raise SendMessageError(f"telegram unreachable: {exc}") from exc
     if response.status_code != 200:
         raise SendMessageError(f"telegram http {response.status_code}")
     body = response.json()
@@ -65,8 +74,9 @@ def deliver_pending(
 ) -> int:
     """Send every pending alert; return how many went out.
 
-    Failed sends keep their pending status with an bumped attempt count;
-    alerts that exhausted their retries are skipped, not hammered.
+    Failed sends keep their pending status with a bumped attempt count;
+    alerts that exhaust their retries fire a one-time meta-alert (queued,
+    so it survives the ongoing outage) instead of vanishing silently.
     """
     sent = 0
     for alert in store.pending_alerts(conn):
@@ -76,10 +86,25 @@ def deliver_pending(
             send_message(client, bot_token, chat_id, alert["payload"])
         except SendMessageError:
             store.bump_alert_attempt(conn, alert["listing_id"], alert["channel"])
+            if store.alert_gave_up(conn, alert["listing_id"], alert["channel"]):
+                _queue_gave_up_notice(conn, alert)
             continue
         store.mark_alert_sent(conn, alert["listing_id"], alert["channel"])
         sent += 1
     return sent
+
+
+def _queue_gave_up_notice(conn, alert) -> None:  # noqa: ANN001 - sqlite3.Row
+    """Queue one warning that a listing could not be delivered after N tries."""
+    listing_id = alert["listing_id"]
+    if listing_id.startswith("meta:"):
+        return  # never meta about meta
+    meta_id = f"meta:gave-up:{listing_id}"
+    payload = (
+        "\u26a0\ufe0f mcraigslist: a qualifying listing could not be delivered"
+        f" after repeated failures and has stopped retrying.\n{alert['payload']}"
+    )
+    store.queue_alert(conn, meta_id, TELEGRAM_CHANNEL, payload)
 
 
 def queue_and_deliver(
@@ -95,11 +120,11 @@ def queue_and_deliver(
     Returns True when the message went out (or was already delivered).
     """
     payload = format_alert(listing, score_value)
-    store.queue_alert(conn, listing["listing_id"], "telegram", payload)
+    store.queue_alert(conn, listing["listing_id"], TELEGRAM_CHANNEL, payload)
     deliver_pending(conn, client, bot_token, chat_id)
     (status,) = conn.execute(
-        "SELECT status FROM alerts WHERE listing_id = ? AND channel = 'telegram'",
-        (listing["listing_id"],),
+        "SELECT status FROM alerts WHERE listing_id = ? AND channel = ?",
+        (listing["listing_id"], TELEGRAM_CHANNEL),
     ).fetchone()
     return status == "sent"
 

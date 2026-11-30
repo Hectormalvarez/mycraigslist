@@ -260,8 +260,13 @@ def sleep_seconds(
     return max(30.0, base_minutes * 60 + jitter)
 
 
-def run(settings_path: str | None = None, *, sleep: Callable = time.sleep) -> None:
-    """Forever loop. Ctrl-C exits cleanly."""
+def run(
+    settings_path: str | None = None,
+    *,
+    sleep: Callable = time.sleep,
+    fetch_fn: Callable = poller.fetch,
+) -> None:
+    """Forever loop. Ctrl-C exits cleanly; unexpected errors never kill it."""
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s"
     )
@@ -272,23 +277,30 @@ def run(settings_path: str | None = None, *, sleep: Callable = time.sleep) -> No
     with poller.make_client() as client:
         while True:
             now = datetime.now()
-            quiet = in_quiet_hours(now, settings.quiet_start, settings.quiet_end)
-            stats = run_once(conn, settings, client, quiet=quiet)
-            if stats.error:
-                log.warning("poll failed: %s", stats.error)
-            else:
-                log.info(
-                    "poll ok: changed=%s parsed=%d fresh=%d alerts=%d",
-                    stats.changed,
-                    stats.parsed,
-                    stats.fresh,
-                    stats.alerts,
-                )
-            now = datetime.now()
-            if digest.digest_due(now, settings.digest_hour, last_digest_day):
-                delivered = digest.send_digest(conn, settings, client)
-                last_digest_day = now.date()
-                log.info("digest: delivered %d listings", delivered)
+            try:
+                quiet = in_quiet_hours(now, settings.quiet_start, settings.quiet_end)
+                stats = run_once(conn, settings, client, fetch_fn=fetch_fn, quiet=quiet)
+                if stats.error:
+                    log.warning("poll failed: %s", stats.error)
+                else:
+                    log.info(
+                        "poll ok: changed=%s parsed=%d fresh=%d alerts=%d",
+                        stats.changed,
+                        stats.parsed,
+                        stats.fresh,
+                        stats.alerts,
+                    )
+                if digest.digest_due(now, settings.digest_hour, last_digest_day):
+                    delivered = digest.send_digest(conn, settings, client)
+                    last_digest_day = now.date()
+                    log.info("digest: delivered %d listings", delivered)
+            except KeyboardInterrupt:
+                log.info("stopping")
+                return
+            except Exception:
+                # Code-review blocker fix: one bad cycle must never kill the
+                # loop. Log with traceback and keep watching.
+                log.exception("cycle failed; continuing")
             try:
                 sleep(sleep_seconds(settings, rng, now=now))
             except KeyboardInterrupt:
