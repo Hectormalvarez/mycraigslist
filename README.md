@@ -29,3 +29,15 @@ One list-page fetch per interval (default ~10 min) plus one detail fetch per *ne
 ```
 
 Or plain SQL: `sqlite3 data/cars.db`.
+
+## Running in Docker
+
+```sh
+docker compose up -d --build   # build, start, auto-restart on crash/reboot
+docker compose logs -f         # follow the polls
+docker compose down            # stop
+```
+
+`settings.toml` and `data/` are bind-mounted, so the image holds no secrets
+and no history. Set `TZ` in `docker-compose.yml` to your timezone - peak
+and quiet hours run on local time.

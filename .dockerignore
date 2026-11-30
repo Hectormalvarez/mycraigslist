@@ -1,0 +1,12 @@
+.venv
+.git
+.pytest_cache
+__pycache__
+**/__pycache__
+data
+watcher.log
+settings.toml
+docs
+tasks
+tests
+src/mcraigs.egg-info

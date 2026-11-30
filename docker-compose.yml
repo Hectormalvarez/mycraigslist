@@ -1,0 +1,10 @@
+services:
+  mcraigs:
+    build: .
+    container_name: mcraigs
+    restart: unless-stopped
+    environment:
+      - TZ=America/Chicago # austin search -> central time; peak/quiet hours are local
+    volumes:
+      - ./settings.toml:/app/settings.toml:ro # secrets stay on the host
+      - ./data:/app/data # SQLite history stays on the host
