@@ -110,3 +110,61 @@ def test_empty_store_answers_plainly_ac6(tmp_path) -> None:
     assert explore.stats_view(conn, 9500, 120000) == explore.EMPTY_REPLY
     assert explore.pricecuts_view(conn) == explore.EMPTY_REPLY
     assert explore.stale_view(conn) == explore.EMPTY_REPLY
+
+
+def test_stale_labels_market_vs_watched_ages(tmp_path) -> None:
+    conn = store.connect(tmp_path / "cars.db")
+    store.upsert_listings(conn, [row("A", "2015 Honda Civic", 8000)])
+    store.upsert_listings(conn, [row("B", "2012 Toyota Corolla", 6000)])
+    now = datetime.now(timezone.utc)
+    conn.execute(
+        "UPDATE listings SET posted_at = ?, first_seen = ? WHERE listing_id = 'A'",
+        ((now - timedelta(days=12)).isoformat(), (now - timedelta(days=1)).isoformat()),
+    )
+    conn.execute(
+        "UPDATE listings SET first_seen = ? WHERE listing_id = 'B'",
+        ((now - timedelta(days=3)).isoformat(),),
+    )
+    conn.commit()
+    text = explore.stale_view(conn, now=now)
+    assert "12d on market" in text and "Civic" in text
+    assert "3d watched" in text and "Corolla" in text
+    assert text.index("12d") < text.index("3d")  # oldest first
+
+
+def test_stale_flags_seller_updated_posts(tmp_path) -> None:
+    conn = store.connect(tmp_path / "cars.db")
+    store.upsert_listings(conn, [row("A", "2015 Honda Civic", 8000)])
+    now = datetime.now(timezone.utc)
+    conn.execute(
+        "UPDATE listings SET posted_at = ?, updated_at = ? WHERE listing_id = 'A'",
+        ((now - timedelta(days=12)).isoformat(), (now - timedelta(days=2)).isoformat()),
+    )
+    conn.commit()
+    text = explore.stale_view(conn, now=now)
+    assert "(seller updated" in text
+    assert "12d on market" in text  # age clock stays on the posting date
+
+
+def test_stale_separates_not_recently_seen(tmp_path) -> None:
+    conn = store.connect(tmp_path / "cars.db")
+    store.upsert_listings(conn, [row("A", "2015 Honda Civic", 8000)])
+    store.upsert_listings(conn, [row("B", "2012 Toyota Corolla", 6000)])
+    now = datetime.now(timezone.utc)
+    conn.execute(
+        "UPDATE listings SET last_seen = ? WHERE listing_id = 'B'",
+        ((now - timedelta(days=5)).isoformat(),),
+    )
+    conn.commit()
+    text = explore.stale_view(conn, now=now)
+    assert any("still listed" in line for line in text.splitlines())
+    assert any("not seen recently" in line for line in text.splitlines())
+    assert any("not seen 5d" in line for line in text.splitlines())
+    still = text.split("not seen recently")[0]
+    assert "Corolla" not in still  # the gone car never poses as inventory
+
+
+def test_posted_offset_formats_parse() -> None:
+    assert explore._parse_ts("2026-11-20T10:00:00-0800") is not None
+    assert explore._parse_ts("garbage") is None
+    assert explore._parse_ts(None) is None

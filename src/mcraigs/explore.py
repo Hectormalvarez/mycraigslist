@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 import sqlite3
 import statistics
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from mcraigs import filter as filt
 
@@ -170,20 +170,67 @@ def pricecuts_view(conn: sqlite3.Connection) -> str:
     return "\n".join(lines)
 
 
+LIVENESS_WINDOW = timedelta(hours=24)  # seen within this = still listed (ADR-004)
+
+
+def _parse_ts(value: str | None) -> datetime | None:
+    """Parse a stored ISO timestamp; malformed data degrades to None."""
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError:
+        return None
+
+
 def stale_view(conn: sqlite3.Connection, now: datetime | None = None) -> str:
-    """Listings sitting longest, oldest first, days-sitting shown (US-003 AC3)."""
+    """True days-on-market when known, watched days otherwise, liveness split.
+
+    Age counts from the Craigslist posting date when we captured one
+    ("on market"); listings from before US-004 fall back to first_seen
+    ("watched") and say so. Listings not seen within LIVENESS_WINDOW move
+    to their own section - worded "not seen", never "sold" (ADR-004).
+    """
     rows = conn.execute(
-        "SELECT first_seen, title, price FROM listings"
-        " WHERE removed_at IS NULL ORDER BY first_seen ASC LIMIT ?",
-        (MAX_ROWS,),
+        "SELECT first_seen, last_seen, title, price, posted_at, updated_at"
+        " FROM listings WHERE removed_at IS NULL"
     ).fetchall()
     if not rows:
         return EMPTY_REPLY
     now = now or datetime.now(timezone.utc)
-    lines = ["\U0001f553 longest-sitting listings, oldest first:"]
+
+    def age_of(row: sqlite3.Row) -> tuple[int, str]:
+        posted = _parse_ts(row["posted_at"])
+        if posted is not None:
+            return max(0, (now - posted).days), "on market"
+        first = _parse_ts(row["first_seen"])
+        days = max(0, (now - first).days) if first is not None else 0
+        return days, "watched"
+
+    live: list[sqlite3.Row] = []
+    gone: list[sqlite3.Row] = []
     for row in rows:
-        first_seen = datetime.fromisoformat(row["first_seen"])
-        days = max(0, (now - first_seen).days)
-        price_str = f" ${row['price']:,}" if row["price"] is not None else ""
-        lines.append(f"{days}d{price_str} - {row['title'][:60]}")
+        last = _parse_ts(row["last_seen"])
+        (live if last is not None and now - last <= LIVENESS_WINDOW else gone).append(
+            row
+        )
+
+    lines = []
+    if live:
+        live.sort(key=lambda r: age_of(r)[0], reverse=True)
+        lines.append("\U0001f553 still listed, oldest first:")
+        for row in live[:MAX_ROWS]:
+            days, label = age_of(row)
+            price_str = f" ${row['price']:,}" if row["price"] is not None else ""
+            updated = _parse_ts(row["updated_at"])
+            flag = f" (seller updated {updated:%Y-%m-%d})" if updated else ""
+            lines.append(f"{days}d {label}{price_str} - {row['title'][:60]}{flag}")
+    if gone:
+        gone.sort(key=lambda r: _parse_ts(r["last_seen"]) or now, reverse=True)
+        lines.append(f"\U0001f6d1 not seen recently ({len(gone)}):")
+        for row in gone[:MAX_ROWS]:
+            last = _parse_ts(row["last_seen"])
+            days = max(0, (now - last).days) if last is not None else 0
+            price_str = f" ${row['price']:,}" if row["price"] is not None else ""
+            lines.append(f"not seen {days}d{price_str} - {row['title'][:60]}")
     return "\n".join(lines)
