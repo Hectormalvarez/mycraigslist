@@ -21,6 +21,10 @@ PERMANENT_ERRORS = (404, 410)
 class FetchError(Exception):
     """Raised when a page cannot be fetched after retries or is permanently gone."""
 
+    def __init__(self, message: str, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status  # set for permanent failures (404/410), else None
+
 
 @dataclass(frozen=True)
 class FetchResult:
@@ -74,7 +78,10 @@ def fetch(
             continue
 
         if response.status_code in PERMANENT_ERRORS:
-            raise FetchError(f"{response.status_code} for {url} - not retrying")
+            raise FetchError(
+                f"{response.status_code} for {url} - not retrying",
+                status=response.status_code,
+            )
         if response.status_code in (403, 429) or response.status_code >= 500:
             last_error = FetchError(f"{response.status_code} for {url}")
             continue
