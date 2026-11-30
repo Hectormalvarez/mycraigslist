@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS listings (
     removed_at  TEXT,
     posted_at   TEXT,
     updated_at  TEXT,
+    detail_html TEXT,
     title       TEXT NOT NULL,
     price       INTEGER,
     miles       INTEGER,
@@ -104,6 +105,7 @@ def connect(db_path: str | Path) -> sqlite3.Connection:
     conn.executescript(SCHEMA)
     _ensure_column(conn, "listings", "posted_at", "TEXT")
     _ensure_column(conn, "listings", "updated_at", "TEXT")
+    _ensure_column(conn, "listings", "detail_html", "TEXT")
     return conn
 
 
@@ -163,6 +165,22 @@ def _snapshot_if_price_changed(
             " VALUES (?, ?, ?)",
             (row.listing_id, now, row.price),
         )
+
+
+def store_detail_html(conn: sqlite3.Connection, listing_id: str, html: str) -> bool:
+    """Persist the detail page payload once; first write wins (ADR-001).
+
+    Each listing's detail page is fetched exactly once, and this payload is
+    the only durable record of it - future parser improvements (structured
+    makemodel, body text) re-extract from here instead of re-fetching.
+    """
+    cursor = conn.execute(
+        "UPDATE listings SET detail_html = ?"
+        " WHERE listing_id = ? AND detail_html IS NULL",
+        (html, listing_id),
+    )
+    conn.commit()
+    return cursor.rowcount == 1
 
 
 def update_listing(

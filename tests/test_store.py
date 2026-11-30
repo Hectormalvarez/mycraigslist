@@ -17,6 +17,7 @@ from mcraigs.store import (
     queue_digest,
     record_poll,
     set_state,
+    store_detail_html,
     update_listing,
     upsert_listings,
 )
@@ -171,15 +172,30 @@ def test_migration_adds_market_age_columns_to_old_database(tmp_path) -> None:
 
     conn = connect(db)  # migration runs on first open
     names = {r[1] for r in conn.execute("PRAGMA table_info(listings)")}
-    assert {"posted_at", "updated_at"} <= names
+    assert {"posted_at", "updated_at", "detail_html"} <= names
     (posted, updated) = conn.execute(
         "SELECT posted_at, updated_at FROM listings WHERE listing_id = 'OLD'"
     ).fetchone()
     assert posted is None and updated is None
+    (html,) = conn.execute(
+        "SELECT detail_html FROM listings WHERE listing_id = 'OLD'"
+    ).fetchone()
+    assert html is None
 
     conn2 = connect(db)  # reopening stays idempotent
     names2 = {r[1] for r in conn2.execute("PRAGMA table_info(listings)")}
     assert {"posted_at", "updated_at"} <= names2
+
+
+def test_detail_html_stored_once_first_write_wins(tmp_path) -> None:
+    conn = connect(tmp_path / "cars.db")
+    upsert_listings(conn, [row("A")])
+    assert store_detail_html(conn, "A", "<html>first</html>") is True
+    assert store_detail_html(conn, "A", "<html>second</html>") is False
+    (html,) = conn.execute(
+        "SELECT detail_html FROM listings WHERE listing_id = 'A'"
+    ).fetchone()
+    assert html == "<html>first</html>"
 
 
 def test_update_listing_writes_market_age_dates(tmp_path) -> None:

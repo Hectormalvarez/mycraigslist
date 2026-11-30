@@ -18,6 +18,7 @@
 - "sitting > N days" push once true market age exists
 
 ## Later (carried from original scope)
+- listing preview in Telegram: photo + key facts on demand (owner idea 2026-11-29, uncommitted — needs its own story)
 - email snapshot: the US-003 answers as a scheduled email (beside the email notifier idea, behind the notify seam)
 - Tier-2 per-model median scoring (needs accumulated comp data)
 - curbstoner flag from detail-page phone extraction

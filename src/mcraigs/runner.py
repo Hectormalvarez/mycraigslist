@@ -67,6 +67,7 @@ def _backfill_market_age(
     for row in pending:
         try:
             result = fetch_fn(client, row["url"])
+            store.store_detail_html(conn, row["listing_id"], result.html)
             info = parse_detail_page(result.html)
         except poller.FetchError as exc:
             if getattr(exc, "status", None) in poller.PERMANENT_ERRORS:
@@ -213,6 +214,7 @@ def _consider(
         except poller.FetchError as exc:
             log.warning("detail fetch failed for %s: %s", row.listing_id, exc)
         else:
+            store.store_detail_html(conn, row.listing_id, detail.html)
             info = parse_detail_page(detail.html)
             patch: dict[str, object] = {}
             if info.miles is not None:

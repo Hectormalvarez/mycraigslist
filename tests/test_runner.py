@@ -576,6 +576,10 @@ def test_detail_read_records_market_age_dates(tmp_path) -> None:
     ).fetchone()
     assert posted == "2026-11-18T10:00:00-0800"
     assert updated == "2026-11-24T09:00:00-0800"
+    (html,) = conn.execute(
+        "SELECT detail_html FROM listings WHERE listing_id = 'TOKD'"
+    ).fetchone()
+    assert html is not None and "odometer" in html
 
 
 def dated_detail_page(day: str) -> str:

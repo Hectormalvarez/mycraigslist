@@ -54,7 +54,8 @@ def main() -> int:
     conn = store.connect("data/cars.db")
     (remaining,) = conn.execute(
         "SELECT COUNT(*) FROM listings WHERE removed_at IS NULL"
-        " AND (posted_at IS NULL OR (miles IS NULL AND seller_type IS NULL))"
+        " AND (posted_at IS NULL OR (miles IS NULL AND seller_type IS NULL)"
+        "      OR detail_html IS NULL)"
     ).fetchone()
     print(f"backlog: {remaining} listings without a posting date")
     if args.dry_run or remaining == 0:
@@ -69,7 +70,8 @@ def main() -> int:
                 rows = conn.execute(
                     "SELECT listing_id, url FROM listings"
                     " WHERE removed_at IS NULL"
-                    " AND (posted_at IS NULL OR (miles IS NULL AND seller_type IS NULL))"
+                    " AND (posted_at IS NULL OR (miles IS NULL AND seller_type IS NULL)"
+                    "      OR detail_html IS NULL)"
                     " ORDER BY first_seen LIMIT 25"
                 ).fetchall()
                 if not rows:
@@ -79,6 +81,7 @@ def main() -> int:
                         break
                     try:
                         result = poller.fetch(client, row["url"])
+                        store.store_detail_html(conn, row["listing_id"], result.html)
                     except poller.FetchError as exc:
                         if exc.status in STOP_ON_STATUSES:
                             print(
