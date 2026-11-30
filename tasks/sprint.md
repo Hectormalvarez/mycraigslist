@@ -62,16 +62,16 @@ US-003 enters Sprint 2 below; US-004 (proactive watches) and email snapshot stay
 
 ## Sprint 3 — US-004 true market age
 
-**Status: PLANNED (2026-11-29).** Story: `docs/stories/US-004.md` (Gate 1 approved). Architecture: ADR-004 (accepted). Estimate: 4–6h total.
+**Status: BUILT (2026-11-29). Suite: 117 tests green. Live migration verified on the dockerized DB (columns present, 336 rows intact). PENDING-LIVE: first new listing captured with a real posting date (AC1/AC2 fully proven only then).** Story: `docs/stories/US-004.md` (Gate 1 approved). Architecture: ADR-004 (accepted). Estimate: 4–6h total.
 
 ### Epic: mycraigslist v1
 
 ### US-004 — true market age (weekend 3, second half)
-- [ ] T21 parser: `DetailInfo.updated_at` from the optional "updated:" postinginfo line — ~1h — no deps
-- [ ] T22 store: idempotent migration (`posted_at`/`updated_at` columns) + allowed-fields — ~1h — no deps
-- [ ] T23 runner: detail-read patch carries the dates (write only when present) — ~1h — needs T21+T22
-- [ ] T24 explore: `/stale` rewrite — on-market/watched labels, 24h liveness split, seller-updated flag — ~1-2h — needs T22
-- [ ] T25 verify AC1–AC5 (live: first new listing captured with a real posting date) — ~1h — needs T23+T24
+- [x] T21 parser: `DetailInfo.updated_at` from the optional "updated:" postinginfo line — ~1h — no deps (`0221d8c`; fixture `detail_page_updated.html` added)
+- [x] T22 store: idempotent migration (`posted_at`/`updated_at` columns) + allowed-fields — ~1h — no deps (`8d41e36`; rehearsed on a legacy-schema copy in tests)
+- [x] T23 runner: detail-read patch carries the dates (write only when present) — ~1h — needs T21+T22 (`4a79042`)
+- [x] T24 explore: `/stale` rewrite — on-market/watched labels, 24h liveness split, seller-updated flag — ~1-2h — needs T22 (`3a16437`)
+- [x] T25 verify AC1–AC5 — ~1h — needs T23+T24 (unit-proven; live migration verified; PENDING-LIVE: first new listing's real posting date)
 
 ### Deploy note
 The schema applies when the container restarts: `docker compose up -d --build` after T23/T24 land; verify the new columns on the live DB before closing the sprint.
