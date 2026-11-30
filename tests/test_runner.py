@@ -497,7 +497,7 @@ def test_pricecuts_and_stale_dispatch(tmp_path) -> None:
     runner._handle_commands(conn, make_settings(), client)
     assert len(sent) == 2
     assert "price cut" in sent[0]
-    assert "longest-sitting" in sent[1]
+    assert "still listed" in sent[1]
 
 
 def test_wait_with_ticks_slices_and_swallows_tick_errors() -> None:
@@ -529,3 +529,50 @@ def test_wait_with_ticks_zero_total_does_nothing() -> None:
     runner.wait_with_ticks(0.0, fake_sleep, tick)
     assert naps == []
     assert ticks["n"] == 0
+
+
+def test_detail_read_records_market_age_dates(tmp_path) -> None:
+    conn = store.connect(tmp_path / "cars.db")
+    # a pre-seeded pool makes the next poll non-first, so new listings get
+    # considered (and their detail page fetched) instead of silently seeded
+    store.upsert_listings(
+        conn,
+        [
+            ListingRow(
+                listing_id="PRE",
+                title="2015 Honda Prelude",
+                url="https://x.test/view/d/a/PRE",
+                price=7000,
+                location="oakland",
+                year=2015,
+            )
+        ],
+    )
+    settings = make_settings()
+    fetcher = FakeFetcher()
+    fetcher.pages[settings.search_url] = search_page(
+        row_html("TOKD", "2015 Honda Civic", "$8,000")
+    )
+    fetcher.pages["https://x.test/view/d/a/TOKD"] = (
+        "<html><head><title>2015 Honda Civic</title></head><body>"
+        "odometer: 90,000 title status: clean"
+        '<span class="price">$8,000</span>'
+        '<p class="postinginfo reveal">posted: '
+        '<time class="date timeago" datetime="2026-11-18T10:00:00-0800">'
+        "2026-11-18 10:00</time></p>"
+        '<p class="postinginfo reveal">updated: '
+        '<time class="date timeago" datetime="2026-11-24T09:00:00-0800">'
+        "2026-11-24 09:00</time></p>"
+        "</body></html>"
+    )
+    ok_client = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(200, json={"ok": True})
+        )
+    )
+    runner.run_once(conn, settings, ok_client, fetch_fn=fetcher, quiet=True)
+    (posted, updated) = conn.execute(
+        "SELECT posted_at, updated_at FROM listings WHERE listing_id = 'TOKD'"
+    ).fetchone()
+    assert posted == "2026-11-18T10:00:00-0800"
+    assert updated == "2026-11-24T09:00:00-0800"
