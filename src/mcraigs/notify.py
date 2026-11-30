@@ -8,6 +8,7 @@ the store and are retried every loop, so an outage never loses a car.
 from __future__ import annotations
 
 import html
+from dataclasses import dataclass
 
 import httpx
 
@@ -64,6 +65,59 @@ def send_message(
     body = response.json()
     if not body.get("ok"):
         raise SendMessageError(f"telegram refused: {body.get('description')}")
+
+
+@dataclass(frozen=True)
+class TgUpdate:
+    """One inbound Telegram message, parsed from getUpdates."""
+
+    update_id: int
+    chat_id: int | None
+    text: str
+
+
+def fetch_updates(
+    client: httpx.Client,
+    bot_token: str,
+    offset: int = 0,
+) -> tuple[list[TgUpdate], int]:
+    """One short getUpdates poll: return new messages plus the next offset.
+
+    timeout=0 makes Telegram answer immediately, so a command tick never
+    starves the Craigslist poll cycle (ADR-003 forbids long-polling).
+    Connection failures raise SendMessageError - the single choke point -
+    so the runner's tick handler can log and keep looping.
+    """
+    url = f"{TELEGRAM_API}/bot{bot_token}/getUpdates"
+    try:
+        response = client.get(
+            url,
+            params={"timeout": 0, "offset": offset, "allowed_updates": "message"},
+        )
+    except httpx.HTTPError as exc:
+        raise SendMessageError(f"telegram unreachable: {exc}") from exc
+    if response.status_code != 200:
+        raise SendMessageError(f"telegram http {response.status_code}")
+    body = response.json()
+    if not body.get("ok"):
+        raise SendMessageError(f"telegram refused: {body.get('description')}")
+
+    updates: list[TgUpdate] = []
+    for item in body.get("result", []):
+        message = item.get("message")
+        if message is None:
+            continue  # edits/callbacks advance the offset but carry no text
+        chat = message.get("chat") or {}
+        updates.append(
+            TgUpdate(
+                update_id=int(item["update_id"]),
+                chat_id=chat.get("id"),
+                text=str(message.get("text") or ""),
+            )
+        )
+    ids = [int(item["update_id"]) for item in body.get("result", [])]
+    next_offset = max(ids) + 1 if ids else offset
+    return updates, next_offset
 
 
 def deliver_pending(

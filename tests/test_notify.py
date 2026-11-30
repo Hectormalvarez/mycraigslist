@@ -175,3 +175,56 @@ def test_queue_and_deliver_roundtrip(tmp_path) -> None:
     # a second attempt sends nothing more: the alert is already delivered (AC 2)
     assert notify.queue_and_deliver(conn, make_listing(), client, "TOK", "123456789")
     assert calls["n"] == 1
+
+
+def test_fetch_updates_parses_messages_and_advances_offset() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.params["timeout"] == "0"
+        assert request.url.params["offset"] == "0"
+        return httpx.Response(
+            200,
+            json={
+                "ok": True,
+                "result": [
+                    {
+                        "update_id": 41,
+                        "message": {"chat": {"id": 123456789}, "text": "/stats"},
+                    },
+                    {
+                        "update_id": 42,
+                        "message": {"chat": {"id": 123456789}, "text": "/stale"},
+                    },
+                ],
+            },
+        )
+
+    updates, next_offset = notify.fetch_updates(client_with(handler), "TOK")
+    assert [(u.update_id, u.chat_id, u.text) for u in updates] == [
+        (41, 123456789, "/stats"),
+        (42, 123456789, "/stale"),
+    ]
+    assert next_offset == 43
+
+
+def test_fetch_updates_empty_result_keeps_offset() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"ok": True, "result": []})
+
+    updates, next_offset = notify.fetch_updates(client_with(handler), "TOK", offset=7)
+    assert updates == []
+    assert next_offset == 7
+
+
+def test_fetch_updates_skips_non_message_updates_but_advances() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"ok": True, "result": [{"update_id": 50}]})
+
+    updates, next_offset = notify.fetch_updates(client_with(handler), "TOK")
+    assert updates == []
+    assert next_offset == 51
+
+
+def test_fetch_updates_raises_on_http_error() -> None:
+    client = client_with(lambda request: httpx.Response(502, text="bad gateway"))
+    with pytest.raises(notify.SendMessageError, match="502"):
+        notify.fetch_updates(client, "TOK")
