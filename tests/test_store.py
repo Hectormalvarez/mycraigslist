@@ -138,3 +138,61 @@ def test_tg_state_roundtrip_and_overwrite(tmp_path) -> None:
     assert get_state(conn, "last_update_id") == "41"
     set_state(conn, "last_update_id", "57")
     assert get_state(conn, "last_update_id") == "57"
+
+
+def test_migration_adds_market_age_columns_to_old_database(tmp_path) -> None:
+    db = tmp_path / "cars.db"
+    legacy = sqlite3.connect(db)
+    legacy.execute(
+        """
+        CREATE TABLE listings (
+            listing_id TEXT PRIMARY KEY,
+            first_seen TEXT NOT NULL,
+            last_seen  TEXT NOT NULL,
+            removed_at TEXT,
+            title      TEXT NOT NULL,
+            price      INTEGER,
+            miles      INTEGER,
+            location   TEXT NOT NULL DEFAULT '',
+            seller_type TEXT,
+            url        TEXT NOT NULL,
+            year       INTEGER,
+            raw_json   TEXT NOT NULL
+        )
+        """
+    )
+    legacy.execute(
+        "INSERT INTO listings (listing_id, first_seen, last_seen, title, url, raw_json)"
+        " VALUES ('OLD', '2026-11-01T00:00:00+00:00', '2026-11-01T00:00:00+00:00',"
+        " 'old car', 'https://x.test/old', '{}')"
+    )
+    legacy.commit()
+    legacy.close()
+
+    conn = connect(db)  # migration runs on first open
+    names = {r[1] for r in conn.execute("PRAGMA table_info(listings)")}
+    assert {"posted_at", "updated_at"} <= names
+    (posted, updated) = conn.execute(
+        "SELECT posted_at, updated_at FROM listings WHERE listing_id = 'OLD'"
+    ).fetchone()
+    assert posted is None and updated is None
+
+    conn2 = connect(db)  # reopening stays idempotent
+    names2 = {r[1] for r in conn2.execute("PRAGMA table_info(listings)")}
+    assert {"posted_at", "updated_at"} <= names2
+
+
+def test_update_listing_writes_market_age_dates(tmp_path) -> None:
+    conn = connect(tmp_path / "cars.db")
+    upsert_listings(conn, [row("A")])
+    update_listing(
+        conn,
+        "A",
+        posted_at="2026-11-20T10:00:00-0800",
+        updated_at="2026-11-25T09:00:00-0800",
+    )
+    (posted, updated) = conn.execute(
+        "SELECT posted_at, updated_at FROM listings WHERE listing_id = 'A'"
+    ).fetchone()
+    assert posted == "2026-11-20T10:00:00-0800"
+    assert updated == "2026-11-25T09:00:00-0800"

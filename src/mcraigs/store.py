@@ -16,6 +16,8 @@ CREATE TABLE IF NOT EXISTS listings (
     first_seen  TEXT NOT NULL,
     last_seen   TEXT NOT NULL,
     removed_at  TEXT,
+    posted_at   TEXT,
+    updated_at  TEXT,
     title       TEXT NOT NULL,
     price       INTEGER,
     miles       INTEGER,
@@ -78,6 +80,19 @@ def utcnow_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def _ensure_column(
+    conn: sqlite3.Connection, table: str, column: str, decl: str
+) -> None:
+    """Add one column to an existing table if it is missing (US-004 migration).
+
+    CREATE TABLE IF NOT EXISTS cannot widen a table that already exists, so
+    re-opening a pre-US-004 database needs explicit, idempotent ALTERs.
+    """
+    existing = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+    if column not in existing:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
+
+
 def connect(db_path: str | Path) -> sqlite3.Connection:
     """Open (creating if needed) the store in WAL mode."""
     path = Path(db_path)
@@ -87,6 +102,8 @@ def connect(db_path: str | Path) -> sqlite3.Connection:
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA busy_timeout=5000")
     conn.executescript(SCHEMA)
+    _ensure_column(conn, "listings", "posted_at", "TEXT")
+    _ensure_column(conn, "listings", "updated_at", "TEXT")
     return conn
 
 
@@ -152,7 +169,8 @@ def update_listing(
     conn: sqlite3.Connection, listing_id: str, **fields: object
 ) -> None:
     """Patch allowed columns on one listing (e.g. miles from a detail page)."""
-    allowed = {"miles", "price", "title", "seller_type", "removed_at"}
+    allowed = {"miles", "price", "title", "seller_type", "removed_at",
+               "posted_at", "updated_at"}
     unknown = set(fields) - allowed
     if unknown:
         raise ValueError(f"cannot update columns: {sorted(unknown)}")
