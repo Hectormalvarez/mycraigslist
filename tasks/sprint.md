@@ -71,7 +71,9 @@ US-003 enters Sprint 2 below; US-004 (proactive watches) and email snapshot stay
 - [x] T22 store: idempotent migration (`posted_at`/`updated_at` columns) + allowed-fields — ~1h — no deps (`8d41e36`; rehearsed on a legacy-schema copy in tests)
 - [x] T23 runner: detail-read patch carries the dates (write only when present) — ~1h — needs T21+T22 (`4a79042`)
 - [x] T24 explore: `/stale` rewrite — on-market/watched labels, 24h liveness split, seller-updated flag — ~1-2h — needs T22 (`3a16437`)
-- [x] T25 verify AC1–AC5 — ~1h — needs T23+T24 (unit-proven; live migration verified; PENDING-LIVE: first new listing's real posting date)
+- [x] T25 verify AC1–AC5 — ~1h — needs T23+T24 (unit-proven; live migration verified; 10 real posting dates captured on the first live polls)
+- [ ] T26 backfill engine: 2 detail re-fetches per cycle for listings missing `posted_at`, oldest first — ~1-2h — scope addendum per ADR-005 (human-approved)
+- [ ] T27 verify backfill drain live (pool fills with real dates over ~2 days; gone listings drop out) — ~30m — needs T26
 
 ### Deploy note
 The schema applies when the container restarts: `docker compose up -d --build` after T23/T24 land; verify the new columns on the live DB before closing the sprint.
