@@ -8,6 +8,7 @@ from mcraigs.store import (
     bump_alert_attempt,
     connect,
     get_listing,
+    get_state,
     mark_alert_sent,
     mark_digest_sent,
     pending_alerts,
@@ -15,6 +16,7 @@ from mcraigs.store import (
     queue_alert,
     queue_digest,
     record_poll,
+    set_state,
     update_listing,
     upsert_listings,
 )
@@ -127,3 +129,12 @@ def test_digest_queue_dedupes_per_day_and_ranks(tmp_path) -> None:
 
     queue_digest(conn, "A", 55, "payload-a2", day="2026-12-01")  # next day: new slot
     assert len(pending_digest(conn, day="2026-12-01")) == 1
+
+
+def test_tg_state_roundtrip_and_overwrite(tmp_path) -> None:
+    conn = connect(tmp_path / "cars.db")
+    assert get_state(conn, "last_update_id") is None
+    set_state(conn, "last_update_id", "41")
+    assert get_state(conn, "last_update_id") == "41"
+    set_state(conn, "last_update_id", "57")
+    assert get_state(conn, "last_update_id") == "57"

@@ -64,6 +64,11 @@ CREATE TABLE IF NOT EXISTS digest_items (
     sent_at    TEXT,
     PRIMARY KEY (listing_id, day)
 );
+
+CREATE TABLE IF NOT EXISTS tg_state (
+    key   TEXT PRIMARY KEY,
+    value TEXT
+);
 """
 
 _ALERT_MAX_ATTEMPTS = 10
@@ -287,10 +292,31 @@ def pending_digest(conn: sqlite3.Connection, day: str | None = None) -> list[sql
 
 
 def mark_digest_sent(
-    conn: sqlite3.Connection, listing_id: str, day: str, sent_at: str | None = None
+    conn: sqlite3.Connection,
+    listing_id: str,
+    day: str,
+    sent_at: str | None = None,
 ) -> None:
     conn.execute(
         "UPDATE digest_items SET sent_at = ? WHERE listing_id = ? AND day = ?",
         (sent_at or utcnow_iso(), listing_id, day),
+    )
+    conn.commit()
+
+
+def get_state(conn: sqlite3.Connection, key: str) -> str | None:
+    """Read one value from tg_state (e.g. the Telegram updates offset)."""
+    (value,) = conn.execute(
+        "SELECT value FROM tg_state WHERE key = ?", (key,)
+    ).fetchone() or (None,)
+    return value
+
+
+def set_state(conn: sqlite3.Connection, key: str, value: str) -> None:
+    """Upsert one tg_state value; survives restarts (ADR-003)."""
+    conn.execute(
+        "INSERT INTO tg_state (key, value) VALUES (?, ?)"
+        " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        (key, value),
     )
     conn.commit()
