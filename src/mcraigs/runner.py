@@ -89,6 +89,10 @@ def _backfill_market_age(
             patch["posted_at"] = info.posted_at
         if info.updated_at is not None:
             patch["updated_at"] = info.updated_at
+        if info.miles is not None:
+            patch["miles"] = info.miles
+        if info.seller_type is not None:
+            patch["seller_type"] = info.seller_type
         if patch:
             store.update_listing(conn, row["listing_id"], **patch)
             filled += 1

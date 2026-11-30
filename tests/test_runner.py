@@ -580,7 +580,8 @@ def test_detail_read_records_market_age_dates(tmp_path) -> None:
 
 def dated_detail_page(day: str) -> str:
     return (
-        "<html><head><title>old car</title></head><body>"
+        "<html><head><title>old car for sale by owner - town - craigslist</title></head><body>"
+        "odometer: 120,000 title status: clean"
         '<p class="postinginfo reveal">posted: '
         f'<time class="date timeago" datetime="2026-11-{day}T10:00:00-0800">'
         f"2026-11-{day} 10:00</time></p>"
@@ -635,6 +636,11 @@ def test_backfill_fills_two_oldest_per_cycle(tmp_path) -> None:
     assert rows["PRE1"] == "2026-11-10T10:00:00-0800"  # oldest first
     assert rows["PRE2"] == "2026-11-12T10:00:00-0800"
     assert rows["PRE3"] is None  # waits for a later cycle
+    (miles, seller) = conn.execute(
+        "SELECT miles, seller_type FROM listings WHERE listing_id = 'PRE1'"
+    ).fetchone()
+    assert miles == 120000  # the same re-fetch fills the whole fact set
+    assert seller == "owner"
 
 
 def test_backfill_marks_permanently_gone_listings_removed(tmp_path) -> None:

@@ -53,7 +53,8 @@ def main() -> int:
     args = parse_args()
     conn = store.connect("data/cars.db")
     (remaining,) = conn.execute(
-        "SELECT COUNT(*) FROM listings WHERE posted_at IS NULL AND removed_at IS NULL"
+        "SELECT COUNT(*) FROM listings WHERE removed_at IS NULL"
+        " AND (posted_at IS NULL OR (miles IS NULL AND seller_type IS NULL))"
     ).fetchone()
     print(f"backlog: {remaining} listings without a posting date")
     if args.dry_run or remaining == 0:
@@ -67,7 +68,8 @@ def main() -> int:
             while remaining and (args.max is None or fetched < args.max):
                 rows = conn.execute(
                     "SELECT listing_id, url FROM listings"
-                    " WHERE posted_at IS NULL AND removed_at IS NULL"
+                    " WHERE removed_at IS NULL"
+                    " AND (posted_at IS NULL OR (miles IS NULL AND seller_type IS NULL))"
                     " ORDER BY first_seen LIMIT 25"
                 ).fetchall()
                 if not rows:
@@ -102,6 +104,10 @@ def main() -> int:
                         patch["posted_at"] = info.posted_at
                     if info.updated_at is not None:
                         patch["updated_at"] = info.updated_at
+                    if info.miles is not None:
+                        patch["miles"] = info.miles
+                    if info.seller_type is not None:
+                        patch["seller_type"] = info.seller_type
                     if patch:
                         store.update_listing(conn, row["listing_id"], **patch)
                         filled += 1
