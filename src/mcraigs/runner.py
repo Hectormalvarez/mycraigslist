@@ -332,6 +332,10 @@ def run(
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s"
     )
+    # httpx logs full URLs at INFO, and Telegram URLs embed the bot token -
+    # keep request logs out of watcher.log / docker logs (token hygiene).
+    for noisy in ("httpx", "httpcore"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
     settings = load_settings(settings_path)
     conn = store.connect(settings.db_path)
     rng = random.Random()
