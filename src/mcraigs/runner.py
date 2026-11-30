@@ -42,6 +42,7 @@ def run_once(
     client: httpx.Client,
     *,
     fetch_fn: Callable = poller.fetch,
+    quiet: bool = False,
 ) -> CycleStats:
     """One polite poll of the search page plus everything that follows it."""
     stats = CycleStats()
@@ -103,7 +104,9 @@ def run_once(
         log.info("first poll: seeded %d existing listings without alerting", len(fresh))
     else:
         for row in fresh:
-            if _consider(conn, settings, client, row, pool, fetch_fn=fetch_fn):
+            if _consider(
+                conn, settings, client, row, pool, quiet=quiet, fetch_fn=fetch_fn
+            ):
                 stats.alerts += 1
 
     _retry_and_watchdog(conn, settings, client)
@@ -117,6 +120,7 @@ def _consider(
     row: ListingRow,
     pool,  # noqa: ANN001 - mcraigs.pool.PoolStats
     *,
+    quiet: bool = False,
     fetch_fn: Callable,
 ) -> bool:
     """Alert one fresh listing when it passes thresholds; fill miles first.
@@ -128,7 +132,8 @@ def _consider(
 
     Scoring gate (ADR-002): at/above threshold pushes instantly; below files
     into the digest. An unreliable pool means threshold-only mode - the
-    listing pushes without a score (US-002 AC5).
+    listing pushes without a score (US-002 AC5). During quiet hours nothing
+    pushes at all: everything waits for the digest.
     """
     if not filt.passes_price(row.price, settings.max_price):
         return False
@@ -159,10 +164,11 @@ def _consider(
         return False
 
     listing_score = scorer.score(listing, pool, settings.scoring)
-    if (
+    below_gate = (
         listing_score is not None
         and listing_score < settings.scoring.instant_score_threshold
-    ):
+    )
+    if quiet or below_gate:
         store.queue_digest(
             conn,
             row.listing_id,
@@ -224,10 +230,34 @@ def _retry_and_watchdog(
     )
 
 
-def sleep_seconds(settings: Settings, rng: random.Random) -> float:
-    """Interval +- jitter, never shorter than 30s (ADR-001 politeness)."""
+def in_quiet_hours(now: datetime, start: int, end: int) -> bool:
+    """Quiet window with wraparound (23 -> 7). Equal start/end disables it."""
+    if start == end:
+        return False
+    if start < end:
+        return start <= now.hour < end
+    return now.hour >= start or now.hour < end
+
+
+def sleep_seconds(
+    settings: Settings, rng: random.Random, now: datetime | None = None
+) -> float:
+    """Wait until the next poll: +-jitter, never under 30s (ADR-001 politeness).
+
+    Peak posting hours (peak_start..peak_end local, default 16:00-22:00) poll
+    every interval_minutes; all other hours poll every offpeak_interval_minutes.
+    """
+    now = now or datetime.now()
+    in_peak = (
+        settings.peak_start <= now.hour < settings.peak_end
+        if settings.peak_start < settings.peak_end
+        else now.hour >= settings.peak_start or now.hour < settings.peak_end
+    )
+    base_minutes = (
+        settings.interval_minutes if in_peak else settings.offpeak_interval_minutes
+    )
     jitter = rng.uniform(-settings.jitter_seconds, settings.jitter_seconds)
-    return max(30.0, settings.interval_minutes * 60 + jitter)
+    return max(30.0, base_minutes * 60 + jitter)
 
 
 def run(settings_path: str | None = None, *, sleep: Callable = time.sleep) -> None:
@@ -241,7 +271,9 @@ def run(settings_path: str | None = None, *, sleep: Callable = time.sleep) -> No
     last_digest_day = None
     with poller.make_client() as client:
         while True:
-            stats = run_once(conn, settings, client)
+            now = datetime.now()
+            quiet = in_quiet_hours(now, settings.quiet_start, settings.quiet_end)
+            stats = run_once(conn, settings, client, quiet=quiet)
             if stats.error:
                 log.warning("poll failed: %s", stats.error)
             else:
@@ -258,7 +290,7 @@ def run(settings_path: str | None = None, *, sleep: Callable = time.sleep) -> No
                 last_digest_day = now.date()
                 log.info("digest: delivered %d listings", delivered)
             try:
-                sleep(sleep_seconds(settings, rng))
+                sleep(sleep_seconds(settings, rng, now=now))
             except KeyboardInterrupt:
                 log.info("stopping")
                 return

@@ -61,6 +61,9 @@ class Settings:
     digest_max_items: int = 10
     quiet_start: int = 23
     quiet_end: int = 7
+    peak_start: int = 16
+    peak_end: int = 22
+    offpeak_interval_minutes: int = 30
 
     @property
     def db_path(self) -> Path:
@@ -118,6 +121,9 @@ def load_settings(path: str | os.PathLike[str] | None = None) -> Settings:
             digest_max_items=int(digest.get("max_items", 10)),
             quiet_start=int(quiet.get("start", 23)),
             quiet_end=int(quiet.get("end", 7)),
+            peak_start=int(polling.get("peak_start", 16)),
+            peak_end=int(polling.get("peak_end", 22)),
+            offpeak_interval_minutes=int(polling.get("offpeak_interval_minutes", 30)),
         )
     except KeyError as exc:
         raise ConfigError(f"missing settings key: {exc}") from exc

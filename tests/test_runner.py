@@ -2,6 +2,7 @@
 
 import json
 import random
+from datetime import datetime
 from pathlib import Path
 
 import httpx
@@ -271,12 +272,57 @@ def test_sleep_seconds_stays_polite() -> None:
 
     settings = make_settings()
     rng = random.Random(1)
-    values = [runner.sleep_seconds(settings, rng) for _ in range(50)]
-    assert all(v >= 30 for v in values)
+    peak_evening = datetime(2026, 11, 29, 17, 0)
+    values = [runner.sleep_seconds(settings, rng, now=peak_evening) for _ in range(50)]
+    assert all(600 - 0 <= v <= 601 for v in values)  # 10 min peak cadence
+
+    offpeak_night = datetime(2026, 11, 29, 3, 0)
+    values = [
+        runner.sleep_seconds(settings, rng, now=offpeak_night) for _ in range(50)
+    ]
+    assert all(1800 <= v <= 1800.999 for v in values)  # 30 min offpeak cadence
 
     jittered = dataclasses.replace(settings, jitter_seconds=90)
-    values = [runner.sleep_seconds(jittered, rng) for _ in range(200)]
+    values = [
+        runner.sleep_seconds(jittered, rng, now=peak_evening) for _ in range(200)
+    ]
     assert all(510 <= v <= 690 for v in values)
+
+
+def test_in_quiet_hours_wraps_midnight() -> None:
+    from datetime import datetime as dt
+
+    assert runner.in_quiet_hours(dt(2026, 11, 29, 23, 30), 23, 7) is True
+    assert runner.in_quiet_hours(dt(2026, 11, 29, 3, 0), 23, 7) is True
+    assert runner.in_quiet_hours(dt(2026, 11, 29, 12, 0), 23, 7) is False
+    assert runner.in_quiet_hours(dt(2026, 11, 29, 7, 0), 23, 7) is False  # end exclusive
+    assert runner.in_quiet_hours(dt(2026, 11, 29, 12, 0), 9, 9) is False  # disabled
+
+
+def test_quiet_hours_route_pushes_into_digest(tmp_path) -> None:
+    fetcher, telegram = FakeFetcher(), CountingTelegram()
+    conn, settings = setup(tmp_path)
+    fetcher.pages["https://x.test/search"] = search_page(
+        *[row_html(f"s{i}", f"2013 car {i}", f"${3000 + i * 200}") for i in range(31)]
+    )
+    runner.run_once(conn, settings, telegram.client(), fetch_fn=fetcher)
+
+    fetcher.pages["https://x.test/search"] = search_page(
+        *[row_html(f"s{i}", f"2013 car {i}", f"${3000 + i * 200}") for i in range(31)],
+        row_html("D", "2014 Civic one owner", "$3,200"),  # would pass the gate
+    )
+    fetcher.pages["https://x.test/view/d/a/D"] = detail_page(96000)
+    stats = runner.run_once(
+        conn, settings, telegram.client(), fetch_fn=fetcher, quiet=True
+    )
+
+    assert stats.alerts == 0
+    assert telegram.posts == []  # quiet: nothing pushes
+    items = conn.execute(
+        "SELECT listing_id, score FROM digest_items WHERE listing_id = 'D'"
+    ).fetchall()
+    assert len(items) == 1
+    assert items[0]["score"] >= settings.scoring.instant_score_threshold
 
 
 def test_first_poll_seeds_silently_then_alerts_new_postings(tmp_path) -> None:

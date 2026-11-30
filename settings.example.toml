@@ -16,7 +16,10 @@ max_miles = 120000      # odometer ceiling; listings over this are ignored
 search_url = "https://sfbay.craigslist.org/search/sby/cta?max_price=9500&max_auto_miles=120000"
 
 [polling]
-interval_minutes = 10   # minutes between checks
+interval_minutes = 10   # minutes between checks during peak posting hours
+offpeak_interval_minutes = 30  # slower cadence outside peak hours
+peak_start = 16         # peak posting window starts 16:00 local...
+peak_end = 22           # ...and ends 22:00
 jitter_seconds = 90     # random +- jitter added to each wait
 
 [telegram]
