@@ -7,9 +7,15 @@
 - answers readable at a glance in chat; owner's chat only
 - same answers by email later (see Later)
 
-## US-004 — Proactive watches (split from US-003, 2026-11-29)
+## US-004 — True market age (drafted 2026-11-29)
+- story doc: `docs/stories/US-004.md` (Draft — awaiting Gate 1 review)
+- record the posting date + seller-updated date going forward; found-again / last-seen tracking
+- `/stale` ranks by true days-on-market; days-observed fallback, labeled, for the pre-existing pool
+- pre-existing listings keep watched-only ages (posting dates unrecoverable without re-fetching)
+
+## US-005 — Proactive watches (carried from old US-004, 2026-11-29)
 - price-drop push: snapshot delta on the list page -> instant push, zero extra requests
-- days-on-market watch: posted_at from detail pages (new listings) + days-observed (seeded); optional "sitting > N days" push
+- "sitting > N days" push once true market age exists
 
 ## Later (carried from original scope)
 - email snapshot: the US-003 answers as a scheduled email (beside the email notifier idea, behind the notify seam)
