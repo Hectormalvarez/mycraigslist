@@ -36,5 +36,27 @@
 
 ## Backlog pointer
 
-US-003 (Telegram explorer + watches) lives in `tasks/backlog.md`; enters the pipeline after this close-out.
+US-003 enters Sprint 2 below; US-004 (proactive watches) and email snapshot stay in `tasks/backlog.md`.
+
+## Sprint 2 — US-003 ask-the-watcher explorer
+
+**Status: PLANNED (2026-11-29).** Story: `docs/stories/US-003.md` (Gate 1 approved). Architecture: ADR-003 (accepted). Estimate: 6–8h total.
+
+### Epic: mycraigslist v1
+
+### US-003 — on-demand explorer (weekend 3)
+- [ ] T15 store: `tg_state` table + offset get/set helpers — ~1h — no deps
+- [ ] T16 notify: `fetch_updates` short-poll `getUpdates` + owner-chat filter — ~1-2h — no deps
+- [ ] T17 explore: `stats_view` + title-derived model grouping (edit-distance ≤ 1) — ~2h — no deps
+- [ ] T18 explore: `pricecuts_view` + `stale_view` + "not enough data yet" fallback — ~1-2h — needs T17
+- [ ] T19 runner: ~30s tick loop, command dispatch, unknown-command reply, offset persistence — ~1-2h — needs T15+T16+T18
+- [ ] T20 verify AC1–AC6 (live: real Telegram round-trip; PENDING-LIVE items noted at close) — ~1h — needs T19
+
+## Sprint 2 risks
+
+1. `getUpdates` conflict if the bot token gains a second consumer — the tool stays the token's only user (ADR-003)
+2. model mis-clustering — capped at edit distance ≤ 1; grouped spellings printed so bad merges are visible
+3. `/stale` counts delisted cars (`removed_at` never populated) — accepted; US-004 closes it
+4. tick loop regressing poll cadence/jitter — sleep-slicing gets unit tests; watchdog untouched
+5. scope creep — only the three commands this sprint; watches stay in US-004
 
