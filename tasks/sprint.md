@@ -40,7 +40,7 @@ US-003 enters Sprint 2 below; US-004 (proactive watches) and email snapshot stay
 
 ## Sprint 2 — US-003 ask-the-watcher explorer
 
-**Status: BUILT (2026-11-29).** Story: `docs/stories/US-003.md` (Gate 1 approved). Architecture: ADR-003 (accepted). Suite: 107 tests green.
+**Status: BUILT (2026-11-29). QA: PASS 6/6 — live round-trip verified; one advisory (command replies are at-most-once, lost one during a container recreate). Code review: pending.** Story: `docs/stories/US-003.md` (Gate 1 approved). Architecture: ADR-003 (accepted). Suite: 107 tests green.
 
 ### Epic: mycraigslist v1
 
@@ -59,4 +59,28 @@ US-003 enters Sprint 2 below; US-004 (proactive watches) and email snapshot stay
 3. `/stale` counts delisted cars (`removed_at` never populated) — accepted; US-004 closes it
 4. tick loop regressing poll cadence/jitter — sleep-slicing gets unit tests; watchdog untouched
 5. scope creep — only the three commands this sprint; watches stay in US-004
+
+## Sprint 3 — US-004 true market age
+
+**Status: PLANNED (2026-11-29).** Story: `docs/stories/US-004.md` (Gate 1 approved). Architecture: ADR-004 (accepted). Estimate: 4–6h total.
+
+### Epic: mycraigslist v1
+
+### US-004 — true market age (weekend 3, second half)
+- [ ] T21 parser: `DetailInfo.updated_at` from the optional "updated:" postinginfo line — ~1h — no deps
+- [ ] T22 store: idempotent migration (`posted_at`/`updated_at` columns) + allowed-fields — ~1h — no deps
+- [ ] T23 runner: detail-read patch carries the dates (write only when present) — ~1h — needs T21+T22
+- [ ] T24 explore: `/stale` rewrite — on-market/watched labels, 24h liveness split, seller-updated flag — ~1-2h — needs T22
+- [ ] T25 verify AC1–AC5 (live: first new listing captured with a real posting date) — ~1h — needs T23+T24
+
+### Deploy note
+The schema applies when the container restarts: `docker compose up -d --build` after T23/T24 land; verify the new columns on the live DB before closing the sprint.
+
+## Sprint 3 risks
+
+1. migration touches the LIVE dockerized DB — idempotent ALTERs, rehearsed on a copy before deploy
+2. no saved fixture shows an "updated:" block — extend the fixture with a synthetic one; malformed input must parse as None, never an exception
+3. `-0800`-style offsets meet `datetime.fromisoformat` — pin with a test (Python 3.11+ handles them)
+4. liveness heuristic can flag a page-2 survivor as "not seen recently" — accepted in ADR-004; wording stays honest
+5. scope creep — the structured `makemodel` field stays parked (ADR-004 side note), tempting as it is
 
