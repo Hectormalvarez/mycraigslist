@@ -1,6 +1,8 @@
 """T4 acceptance: schema, dedupe, price-history snapshots, alert retry state."""
 
 import sqlite3
+from datetime import date, timedelta
+
 
 from mcraigs.parser import ListingRow
 from mcraigs.store import (
@@ -128,8 +130,9 @@ def test_digest_queue_dedupes_per_day_and_ranks(tmp_path) -> None:
     remaining = pending_digest(conn)
     assert [r["listing_id"] for r in remaining] == ["A", "C"]
 
-    queue_digest(conn, "A", 55, "payload-a2", day="2026-12-01")  # next day: new slot
-    assert len(pending_digest(conn, day="2026-12-01")) == 1
+    tomorrow = (date.today() + timedelta(days=1)).isoformat()
+    queue_digest(conn, "A", 55, "payload-a2", day=tomorrow)  # next day: new slot
+    assert len(pending_digest(conn, day=tomorrow)) == 1
 
 
 def test_tg_state_roundtrip_and_overwrite(tmp_path) -> None:
