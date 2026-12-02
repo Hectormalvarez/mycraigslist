@@ -18,7 +18,7 @@ import httpx
 
 from mcraigs import digest, explore, filter as filt
 from mcraigs import notify, poller, score as scorer, store
-from mcraigs.config import Settings, load_settings
+from mcraigs.config import SearchConfig, Settings, load_settings
 from mcraigs.parser import ListingRow, parse_detail_page, parse_search_page
 from mcraigs.pool import pool_stats_from_store
 
@@ -108,36 +108,71 @@ def run_once(
     fetch_fn: Callable = poller.fetch,
     quiet: bool = False,
 ) -> CycleStats:
-    """One polite poll of the search page plus everything that follows it."""
+    """One polite poll of every configured search plus what follows it."""
     stats = CycleStats()
     stats.backfilled = _backfill_market_age(conn, settings, client, fetch_fn)
     if stats.backfilled:
         log.info("backfill: recovered %d posting dates", stats.backfilled)
+    # Snapshot emptiness BEFORE any upsert: on install day every search
+    # seeds its standing inventory silently, none of it alerts.
+    was_empty = conn.execute("SELECT COUNT(*) FROM listings").fetchone()[0] == 0
+    for search in settings.searches:
+        _poll_one_search(
+            conn,
+            settings,
+            client,
+            search,
+            stats,
+            was_empty=was_empty,
+            quiet=quiet,
+            fetch_fn=fetch_fn,
+        )
+    _retry_and_watchdog(conn, settings, client)
+    return stats
+
+
+def _poll_one_search(
+    conn,  # noqa: ANN001 - sqlite3.Connection
+    settings: Settings,
+    client: httpx.Client,
+    search: SearchConfig,
+    stats: CycleStats,
+    *,
+    was_empty: bool,
+    quiet: bool,
+    fetch_fn: Callable,
+) -> None:
+    """Poll one search: fetch, hash-dedupe, store, consider fresh rows.
+
+    A failing search logs its error into the polls table and returns;
+    the remaining searches still run this cycle (US-006 AC1).
+    """
     try:
-        result = fetch_fn(client, settings.search_url)
+        result = fetch_fn(client, search.url)
     except poller.FetchError as exc:
         stats.error = str(exc)
+        log.warning('search "%s" failed: %s', search.name, exc)
         store.record_poll(
             conn,
-            settings.search_url,
+            search.url,
             http_status=None,
             result_count=0,
             parsed_count=0,
             content_hash=None,
             changed=False,
-            note=stats.error,
+            note=str(exc),
         )
-        return stats
+        return
 
     (last_hash,) = conn.execute(
         "SELECT content_hash FROM polls WHERE search_url = ?"
         " ORDER BY rowid DESC LIMIT 1",
-        (settings.search_url,),
+        (search.url,),
     ).fetchone() or (None,)
     if last_hash is not None and last_hash == result.sha256:
         store.record_poll(
             conn,
-            settings.search_url,
+            search.url,
             http_status=result.status_code,
             result_count=0,
             parsed_count=0,
@@ -145,17 +180,16 @@ def run_once(
             changed=False,
             note="unchanged",
         )
-        return stats
+        return
 
     rows = parse_search_page(result.html)
     stats.changed = True
-    stats.parsed = len(rows)
-    was_empty = conn.execute("SELECT COUNT(*) FROM listings").fetchone()[0] == 0
-    fresh = store.upsert_listings(conn, rows)
-    stats.fresh = len(fresh)
+    stats.parsed += len(rows)
+    fresh = store.upsert_listings(conn, rows, search_name=search.name)
+    stats.fresh += len(fresh)
     store.record_poll(
         conn,
-        settings.search_url,
+        search.url,
         http_status=result.status_code,
         result_count=len(rows),
         parsed_count=len(rows),
@@ -168,16 +202,24 @@ def run_once(
     # only from the next posting onward.
     pool = pool_stats_from_store(conn)
     if was_empty:
-        log.info("first poll: seeded %d existing listings without alerting", len(fresh))
+        log.info(
+            'first poll for "%s": seeded %d existing listings without alerting',
+            search.name,
+            len(fresh),
+        )
     else:
         for row in fresh:
             if _consider(
-                conn, settings, client, row, pool, quiet=quiet, fetch_fn=fetch_fn
+                conn,
+                settings,
+                client,
+                row,
+                pool,
+                search=search,
+                quiet=quiet,
+                fetch_fn=fetch_fn,
             ):
                 stats.alerts += 1
-
-    _retry_and_watchdog(conn, settings, client)
-    return stats
 
 
 def _consider(
@@ -187,11 +229,14 @@ def _consider(
     row: ListingRow,
     pool,  # noqa: ANN001 - mcraigs.pool.PoolStats
     *,
+    search: SearchConfig,
     quiet: bool = False,
     fetch_fn: Callable,
 ) -> bool:
-    """Alert one fresh listing when it passes thresholds; fill miles first.
+    """Alert one fresh listing when it passes its search's thresholds.
 
+    The search that found the row decides its fate (US-006): its own
+    price/miles budget applies both before and after the detail fetch.
     List rows never carry odometer data, so a price-passing listing gets one
     detail-page fetch to learn its miles. If that fetch fails, the alert still
     goes out marked 'mileage n/a' — unknown is not the same as over-budget,
@@ -202,7 +247,7 @@ def _consider(
     listing pushes without a score (US-002 AC5). During quiet hours nothing
     pushes at all: everything waits for the digest.
     """
-    if not filt.passes_price(row.price, settings.max_price):
+    if not filt.passes_price(row.price, search.max_price):
         return False
     listing = store.get_listing(conn, row.listing_id)
     if listing is None:
@@ -230,8 +275,8 @@ def _consider(
             listing = store.get_listing(conn, row.listing_id)
 
     if not (
-        filt.passes_price(listing["price"], settings.max_price)
-        and filt.passes_miles(listing["miles"], settings.max_miles)
+        filt.passes_price(listing["price"], search.max_price)
+        and filt.passes_miles(listing["miles"], search.max_miles)
     ):
         return False
 
@@ -245,7 +290,7 @@ def _consider(
             conn,
             row.listing_id,
             listing_score,
-            notify.format_alert(listing, listing_score),
+            notify.format_alert(listing, listing_score, search_name=search.name),
         )
         return False
     return notify.queue_and_deliver(
@@ -255,6 +300,7 @@ def _consider(
         settings.bot_token,
         settings.chat_id,
         score_value=listing_score,
+        search_name=search.name,
     )
 
 
@@ -266,40 +312,41 @@ def _retry_and_watchdog(
     """Retry unsent alerts, then scream once if parsing is silently broken."""
     notify.deliver_pending(conn, client, settings.bot_token, settings.chat_id)
 
-    # Trailing streak: matching polls since the last non-matching one. A reset
-    # row or an unchanged poll both break the streak by construction.
-    (broken_streak,) = conn.execute(
-        "SELECT COUNT(*) FROM polls"
-        " WHERE search_url = ? AND changed = 1 AND parsed_count = 0"
-        " AND poll_id > COALESCE(("
-        "   SELECT MAX(poll_id) FROM polls"
-        "   WHERE search_url = ? AND (changed = 0 OR parsed_count != 0)), 0)",
-        (settings.search_url, settings.search_url),
-    ).fetchone()
-    if broken_streak < WATCHDOG_THRESHOLD:
-        return
-    try:
-        notify.send_message(
-            client,
-            settings.bot_token,
-            settings.chat_id,
-            f"\u26a0\ufe0f mcraigslist: {WATCHDOG_THRESHOLD} changed pages in a row"
-            " parsed 0 listings - Craigslist markup may have drifted."
-            " The parser needs a look; polling continues.",
+    for search in settings.searches:
+        # Trailing streak: matching polls since the last non-matching one. A
+        # reset row or an unchanged poll both break the streak by construction.
+        (broken_streak,) = conn.execute(
+            "SELECT COUNT(*) FROM polls"
+            " WHERE search_url = ? AND changed = 1 AND parsed_count = 0"
+            " AND poll_id > COALESCE(("
+            "   SELECT MAX(poll_id) FROM polls"
+            "   WHERE search_url = ? AND (changed = 0 OR parsed_count != 0)), 0)",
+            (search.url, search.url),
+        ).fetchone()
+        if broken_streak < WATCHDOG_THRESHOLD:
+            continue
+        try:
+            notify.send_message(
+                client,
+                settings.bot_token,
+                settings.chat_id,
+                f"\u26a0\ufe0f mcraigslist [{search.name}]: {WATCHDOG_THRESHOLD}"
+                " changed pages in a row parsed 0 listings - Craigslist markup"
+                " may have drifted. The parser needs a look; polling continues.",
+            )
+        except notify.SendMessageError as exc:
+            log.error("watchdog meta-alert failed to send: %s", exc)
+        # Break the streak so this fires once per drift episode, not every cycle.
+        store.record_poll(
+            conn,
+            search.url,
+            http_status=None,
+            result_count=0,
+            parsed_count=0,
+            content_hash=None,
+            changed=False,
+            note="watchdog fired; streak reset",
         )
-    except notify.SendMessageError as exc:
-        log.error("watchdog meta-alert failed to send: %s", exc)
-    # Break the streak so this fires once per drift episode, not every cycle.
-    store.record_poll(
-        conn,
-        settings.search_url,
-        http_status=None,
-        result_count=0,
-        parsed_count=0,
-        content_hash=None,
-        changed=False,
-        note="watchdog fired; streak reset",
-    )
 
 
 def in_quiet_hours(now: datetime, start: int, end: int) -> bool:

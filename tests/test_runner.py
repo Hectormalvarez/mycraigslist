@@ -1,5 +1,6 @@
 """T7 acceptance: cycle orchestration, cross-cycle dedupe, watchdog, failure modes."""
 
+import dataclasses
 import json
 import random
 from datetime import datetime
@@ -8,7 +9,7 @@ from pathlib import Path
 import httpx
 
 from mcraigs import runner, store
-from mcraigs.config import Settings
+from mcraigs.config import SearchConfig, Settings
 from mcraigs.parser import ListingRow
 from mcraigs.poller import FetchError, FetchResult, content_hash
 
@@ -23,6 +24,27 @@ def make_settings() -> Settings:
         bot_token="TOK",
         chat_id="123456789",
         data_dir=Path("data"),
+    )
+
+
+def make_multi_settings() -> Settings:
+    """Two aimed watches: civic (tight budget) and tacoma (loose budget)."""
+    return dataclasses.replace(
+        make_settings(),
+        _searches=(
+            SearchConfig(
+                name="civic",
+                url="https://x.test/civic",
+                max_price=8000,
+                max_miles=120000,
+            ),
+            SearchConfig(
+                name="tacoma",
+                url="https://x.test/tacoma",
+                max_price=15000,
+                max_miles=180000,
+            ),
+        ),
     )
 
 
@@ -119,7 +141,130 @@ def test_cycle_alerts_passing_listing_only(tmp_path) -> None:
     assert "owner" in telegram.posts[0]
 
 
-def test_unchanged_page_parses_and_alerts_nothing(tmp_path) -> None:
+def test_two_searches_alert_with_own_thresholds_and_labels(tmp_path) -> None:
+    fetcher, telegram = FakeFetcher(), CountingTelegram()
+    conn, _ = setup(tmp_path)
+    settings = make_multi_settings()
+    fetcher.pages["https://x.test/civic"] = search_page(
+        row_html("A", "2015 Honda Civic", "$7,500")
+    )
+    fetcher.pages["https://x.test/tacoma"] = search_page(
+        row_html("T", "2020 Toyota Tacoma", "$14,000")
+    )
+    fetcher.pages["https://x.test/view/d/a/A"] = detail_page(96000)
+    fetcher.pages["https://x.test/view/d/a/T"] = detail_page(100000)
+    runner.run_once(conn, settings, telegram.client(), fetch_fn=fetcher)  # seed
+
+    fetcher.pages["https://x.test/civic"] = search_page(
+        row_html("A", "2015 Honda Civic", "$7,500"),
+        row_html("C", "2012 Honda Fit", "$7,000"),
+    )
+    fetcher.pages["https://x.test/view/d/a/C"] = detail_page(96000)
+    stats = runner.run_once(conn, settings, telegram.client(), fetch_fn=fetcher)
+
+    assert stats.alerts == 1
+    assert len(telegram.posts) == 1
+    assert "[civic]" in telegram.posts[0]
+    assert "2012 Honda Fit" in telegram.posts[0]
+    assert store.get_listing(conn, "C")["search_name"] == "civic"
+    assert store.get_listing(conn, "T")["search_name"] == "tacoma"
+
+
+def test_per_search_thresholds_decide_the_alert(tmp_path) -> None:
+    fetcher, telegram = FakeFetcher(), CountingTelegram()
+    conn, _ = setup(tmp_path)
+    settings = make_multi_settings()
+    fetcher.pages["https://x.test/civic"] = search_page(
+        row_html("A", "2015 Honda Civic", "$7,500")
+    )
+    fetcher.pages["https://x.test/tacoma"] = search_page(
+        row_html("T", "2020 Toyota Tacoma", "$14,000")
+    )
+    fetcher.pages["https://x.test/view/d/a/A"] = detail_page(96000)
+    fetcher.pages["https://x.test/view/d/a/T"] = detail_page(100000)
+    runner.run_once(conn, settings, telegram.client(), fetch_fn=fetcher)  # seed
+
+    # $9,000 fails civic (8000) though it passes the global budget (9500);
+    # $12,000 passes only tacoma (15000).
+    fetcher.pages["https://x.test/civic"] = search_page(
+        row_html("A", "2015 Honda Civic", "$7,500"),
+        row_html("X1", "2016 over-budget hatch", "$9,000"),
+    )
+    fetcher.pages["https://x.test/tacoma"] = search_page(
+        row_html("T", "2020 Toyota Tacoma", "$14,000"),
+        row_html("X2", "2019 Tacoma trim", "$12,000"),
+    )
+    fetcher.pages["https://x.test/view/d/a/X2"] = detail_page(60000)
+    stats = runner.run_once(conn, settings, telegram.client(), fetch_fn=fetcher)
+
+    assert stats.alerts == 1
+    assert "[tacoma]" in telegram.posts[0]
+    assert "2019 Tacoma trim" in telegram.posts[0]
+    assert fetcher.calls.get("https://x.test/view/d/a/X1", 0) == 0  # civic said no
+
+
+def test_one_search_failure_does_not_block_the_other(tmp_path) -> None:
+    fetcher, telegram = FakeFetcher(), CountingTelegram()
+    conn, _ = setup(tmp_path)
+    settings = make_multi_settings()
+    fetcher.pages["https://x.test/civic"] = search_page(
+        row_html("A", "2015 Honda Civic", "$7,500")
+    )
+    fetcher.pages["https://x.test/tacoma"] = search_page(
+        row_html("T", "2020 Toyota Tacoma", "$14,000")
+    )
+    fetcher.pages["https://x.test/view/d/a/A"] = detail_page(96000)
+    fetcher.pages["https://x.test/view/d/a/T"] = detail_page(100000)
+    runner.run_once(conn, settings, telegram.client(), fetch_fn=fetcher)  # seed
+
+    fetcher.errors["https://x.test/civic"] = FetchError("403 for civic search")
+    fetcher.pages["https://x.test/tacoma"] = search_page(
+        row_html("T", "2020 Toyota Tacoma", "$14,000"),
+        row_html("Y", "2018 Tacoma SR5", "$13,000"),
+    )
+    fetcher.pages["https://x.test/view/d/a/Y"] = detail_page(50000)
+    stats = runner.run_once(conn, settings, telegram.client(), fetch_fn=fetcher)
+
+    assert stats.error is not None  # civic failed...
+    assert stats.alerts == 1  # ...but tacoma still alerted
+    assert "[tacoma]" in telegram.posts[0]
+    (note,) = conn.execute(
+        "SELECT note FROM polls WHERE search_url = 'https://x.test/civic'"
+        " ORDER BY rowid DESC LIMIT 1"
+    ).fetchone()
+    assert "403" in note
+
+
+def test_overlapping_listing_alerts_once_first_claim(tmp_path) -> None:
+    fetcher, telegram = FakeFetcher(), CountingTelegram()
+    conn, _ = setup(tmp_path)
+    settings = make_multi_settings()
+    fetcher.pages["https://x.test/civic"] = search_page(
+        row_html("A", "2015 Honda Civic", "$7,500")
+    )
+    fetcher.pages["https://x.test/tacoma"] = search_page(
+        row_html("T", "2020 Toyota Tacoma", "$14,000")
+    )
+    fetcher.pages["https://x.test/view/d/a/A"] = detail_page(96000)
+    fetcher.pages["https://x.test/view/d/a/T"] = detail_page(100000)
+    runner.run_once(conn, settings, telegram.client(), fetch_fn=fetcher)  # seed
+
+    # "S" is posted where both watches look; civic runs first in the tuple.
+    fetcher.pages["https://x.test/civic"] = search_page(
+        row_html("A", "2015 Honda Civic", "$7,500"),
+        row_html("S", "2016 Honda Civic Si", "$7,900"),
+    )
+    fetcher.pages["https://x.test/tacoma"] = search_page(
+        row_html("T", "2020 Toyota Tacoma", "$14,000"),
+        row_html("S", "2016 Honda Civic Si", "$7,900"),
+    )
+    fetcher.pages["https://x.test/view/d/a/S"] = detail_page(30000)
+    stats = runner.run_once(conn, settings, telegram.client(), fetch_fn=fetcher)
+
+    assert stats.alerts == 1  # one car, one alert
+    assert len(telegram.posts) == 1
+    assert "[civic]" in telegram.posts[0]  # the first search owns it
+    assert store.get_listing(conn, "S")["search_name"] == "civic"
     fetcher, telegram = FakeFetcher(), CountingTelegram()
     conn, settings = setup(tmp_path)
     seed(conn, settings, telegram, fetcher)
