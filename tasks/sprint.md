@@ -107,7 +107,7 @@ The schema applies when the container restarts: `docker compose up -d --build` a
 - [x] T30 runner: poll every search per cycle, per-search hash dedupe + failure isolation, watchdog per search (`9b33e2e`)
 - [x] T31 notify: alerts and digest payloads carry the search label (`1bac6ff`)
 - [x] T32 explore: `/stats` `/pricecuts` `/stale` accept a search-name filter; command args parsed (`b455223`)
-- [ ] T33 verify live on usrv-01 — add `[[searches]]` to settings.toml, `docker compose up -d --build`, confirm labeled alerts and a filtered `/stats civic`
+- [ ] T33 — SUPERSEDED by T39 (2026-12-01, owner decision): chat-managed searches (US-007) remove the settings-editing step entirely; the one-time deploy plus the labeled-alert / filtered-`/stats` proof happens once, at US-007's T39
 
 ### Deploy note
 Legacy settings keep working unchanged (one search named `main`). New searches activate when `settings.toml` gains a `[[searches]]` array and the container restarts: `docker compose up -d --build`.
@@ -124,7 +124,7 @@ Legacy settings keep working unchanged (one search named `main`). New searches a
 - [ ] T36 runner: per-cycle search load from the store (`run` loop + watchdog consume store rows, not frozen settings) — ~1-2h — needs T34
 - [ ] T37 runner: `/searches`, `/addsearch name url [price] [miles]`, `/dropsearch name` — owner-only, config validation reused (slug, URL, positive budgets), cap-5 rejection — ~2h — needs T34+T36
 - [ ] T38 explore+runner: unknown search name in a filtered command replies "no search named X - try /searches" — ~1h — needs T37
-- [ ] T39 verify AC1–AC6 live on usrv-01 — ~1h — needs T38 (add a watch by message, see it poll next cycle, drop it, confirm attribution survives)
+- [ ] T39 verify AC1–AC6 live on usrv-01 — ~1h — needs T38 (add a watch by message, see it poll next cycle, drop it, confirm attribution survives; also closes US-006's superseded T33: labeled alerts + filtered `/stats` proven on the live box in the same pass)
 
 ### Sprint 5 risks
 
