@@ -112,3 +112,25 @@ The schema applies when the container restarts: `docker compose up -d --build` a
 ### Deploy note
 Legacy settings keep working unchanged (one search named `main`). New searches activate when `settings.toml` gains a `[[searches]]` array and the container restarts: `docker compose up -d --build`.
 
+## Sprint 5 — US-007 chat-managed searches
+
+**Status: PLANNED (2026-12-01 — Gate 2 breakdown, awaiting human gate).** Story: `docs/stories/US-007.md` (Gate 1 approved). Audit: `docs/audits/US-007-ux-audit.md`. Architecture: ADR-007 (proposed — Architect gate pending).
+
+### Epic: mycraigslist v1
+
+### US-007 — manage searches from the chat
+- [ ] T34 store: `searches` table + `list_searches` / `upsert_search` / `delete_search` / `count_searches` helpers — ~1-2h — no deps
+- [ ] T35 store: seed-on-empty from `settings.searches` at startup (bootstrap only; never overwrites a populated table) — ~1h — needs T34
+- [ ] T36 runner: per-cycle search load from the store (`run` loop + watchdog consume store rows, not frozen settings) — ~1-2h — needs T34
+- [ ] T37 runner: `/searches`, `/addsearch name url [price] [miles]`, `/dropsearch name` — owner-only, config validation reused (slug, URL, positive budgets), cap-5 rejection — ~2h — needs T34+T36
+- [ ] T38 explore+runner: unknown search name in a filtered command replies "no search named X - try /searches" — ~1h — needs T37
+- [ ] T39 verify AC1–AC6 live on usrv-01 — ~1h — needs T38 (add a watch by message, see it poll next cycle, drop it, confirm attribution survives)
+
+### Sprint 5 risks
+
+1. two sources of truth (file vs store) can confuse debugging — settled by ADR-007: the store wins; the file only seeds an empty table; `/searches` is the answer to "why is it polling this URL?"
+2. mid-cycle `/dropsearch` while a poll loop iterates — the search list is materialized once per cycle, so drops apply next cycle; no iterator invalidation
+3. a lost `/addsearch` confirmation (at-most-once replies, Sprint 2 advisory) leaves doubt — `/searches` verifies; hardening stays deferred (audit finding 5)
+4. re-adding a dropped name starts a fresh watch while old rows keep the name — histories can mix; visible via `/searches` counts; accepted
+5. scope creep — three commands only; in-place editing and per-search keywords stay cut (audit)
+
