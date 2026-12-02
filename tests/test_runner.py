@@ -645,6 +645,37 @@ def test_pricecuts_and_stale_dispatch(tmp_path) -> None:
     assert "still listed" in sent[1]
 
 
+def test_command_argument_filters_the_view(tmp_path) -> None:
+    conn = seeded_conn(tmp_path)
+    store.upsert_listings(
+        conn,
+        [
+            ListingRow(
+                listing_id="T2",
+                title="2020 Toyota Tacoma",
+                url="https://x.test/view/d/a/T2",
+                price=14000,
+                location="oakland",
+                year=2020,
+            )
+        ],
+        search_name="tacoma",
+    )
+
+    client, sent, _ = tg_drain_client(
+        [[{"update_id": 9, "message": {"chat": {"id": 123456789}, "text": "/stats tacoma"}}]]
+    )
+    runner._handle_commands(conn, make_settings(), client)
+    assert len(sent) == 1
+    assert "1 listings collected" in sent[0]  # only the tacoma-owned row
+
+    client, sent, _ = tg_drain_client(
+        [[{"update_id": 10, "message": {"chat": {"id": 123456789}, "text": "/stats"}}]]
+    )
+    runner._handle_commands(conn, make_settings(), client)
+    assert "2 listings collected" in sent[0]  # bare command still sees everything
+
+
 def test_wait_with_ticks_slices_and_swallows_tick_errors() -> None:
     naps: list[float] = []
     ticks = {"n": 0}

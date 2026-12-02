@@ -58,6 +58,36 @@ def test_stats_view_answers_ac1(tmp_path) -> None:
     assert all("F-150" not in part for part in deals)
 
 
+def test_views_filter_by_search_name(tmp_path) -> None:
+    conn = store.connect(tmp_path / "cars.db")
+    store.upsert_listings(
+        conn, [row("A", "2015 Honda Civic LX", 8000, miles=90000)], search_name="civic"
+    )
+    store.upsert_listings(
+        conn, [row("T", "2020 Toyota Tacoma", 14000)], search_name="tacoma"
+    )
+
+    civic = explore.stats_view(conn, 9500, 120000, search_name="civic")
+    assert "1 listings collected" in civic
+    assert "tacoma" not in civic
+
+    everything = explore.stats_view(conn, 9500, 120000)
+    assert "2 listings collected" in everything
+
+    unknown = explore.stats_view(conn, 9500, 120000, search_name="nosuch")
+    assert unknown == explore.EMPTY_REPLY
+
+    stale_civic = explore.stale_view(conn, search_name="civic")
+    assert "still listed" in stale_civic
+    assert "Civic" in stale_civic
+    assert "Tacoma" not in stale_civic
+
+    assert (
+        explore.pricecuts_view(conn, search_name="tacoma")
+        == "no price cuts recorded yet - I'll keep watching."
+    )
+
+
 def test_stats_groups_misspelled_models_ac4(tmp_path) -> None:
     conn = store.connect(tmp_path / "cars.db")
     store.upsert_listings(

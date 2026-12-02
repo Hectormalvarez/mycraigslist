@@ -92,16 +92,26 @@ def group_models(names: list[str]) -> dict[str, str]:
     return mapping
 
 
-def _rows(conn: sqlite3.Connection) -> list[sqlite3.Row]:
-    return conn.execute(
+def _rows(
+    conn: sqlite3.Connection, search_name: str | None = None
+) -> list[sqlite3.Row]:
+    query = (
         "SELECT listing_id, first_seen, title, price, miles, location, url, year"
         " FROM listings"
-    ).fetchall()
+    )
+    if search_name is not None:
+        return conn.execute(query + " WHERE search_name = ?", (search_name,)).fetchall()
+    return conn.execute(query).fetchall()
 
 
-def stats_view(conn: sqlite3.Connection, max_price: int, max_miles: int) -> str:
+def stats_view(
+    conn: sqlite3.Connection,
+    max_price: int,
+    max_miles: int,
+    search_name: str | None = None,
+) -> str:
     """Market snapshot: volume, typical prices per model, cheapest passing."""
-    listings = _rows(conn)
+    listings = _rows(conn, search_name)
     if not listings:
         return EMPTY_REPLY
     priced = [row["price"] for row in listings if row["price"] is not None]
@@ -139,18 +149,22 @@ def stats_view(conn: sqlite3.Connection, max_price: int, max_miles: int) -> str:
     return "\n".join(lines)
 
 
-def pricecuts_view(conn: sqlite3.Connection) -> str:
+def pricecuts_view(conn: sqlite3.Connection, search_name: str | None = None) -> str:
     """Listings whose asking price dropped since first seen, biggest cut first."""
-    (total,) = conn.execute("SELECT COUNT(*) FROM listings").fetchone()
-    if total == 0:
-        return EMPTY_REPLY
-    rows = conn.execute(
+    query = (
         "SELECT l.title, l.price AS current_price,"
         " (SELECT s.price FROM listing_snapshots s"
         "  WHERE s.listing_id = l.listing_id"
         "  ORDER BY s.seen_at ASC, s.rowid ASC LIMIT 1) AS first_price"
         " FROM listings l WHERE l.price IS NOT NULL"
-    ).fetchall()
+    )
+    params: tuple = ()
+    if search_name is not None:
+        query += " AND l.search_name = ?"
+        params = (search_name,)
+    rows = conn.execute(query, params).fetchall()
+    if not rows:
+        return EMPTY_REPLY
     cuts = []
     for row in rows:
         if row["first_price"] is None:
@@ -183,7 +197,11 @@ def _parse_ts(value: str | None) -> datetime | None:
         return None
 
 
-def stale_view(conn: sqlite3.Connection, now: datetime | None = None) -> str:
+def stale_view(
+    conn: sqlite3.Connection,
+    now: datetime | None = None,
+    search_name: str | None = None,
+) -> str:
     """True days-on-market when known, watched days otherwise, liveness split.
 
     Age counts from the Craigslist posting date when we captured one
@@ -191,10 +209,15 @@ def stale_view(conn: sqlite3.Connection, now: datetime | None = None) -> str:
     ("watched") and say so. Listings not seen within LIVENESS_WINDOW move
     to their own section - worded "not seen", never "sold" (ADR-004).
     """
-    rows = conn.execute(
+    query = (
         "SELECT first_seen, last_seen, title, price, posted_at, updated_at"
         " FROM listings WHERE removed_at IS NULL"
-    ).fetchall()
+    )
+    params: tuple = ()
+    if search_name is not None:
+        query += " AND search_name = ?"
+        params = (search_name,)
+    rows = conn.execute(query, params).fetchall()
     if not rows:
         return EMPTY_REPLY
     now = now or datetime.now(timezone.utc)

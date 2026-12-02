@@ -27,7 +27,10 @@ log = logging.getLogger(__name__)
 WATCHDOG_THRESHOLD = 3  # consecutive changed-but-unparsable polls before screaming
 TICK_SECONDS = 30.0  # command-reply latency bound (US-003 AC1: one minute)
 OFFSET_KEY = "last_update_id"  # tg_state row that survives restarts (ADR-003)
-USAGE_REPLY = "I answer /stats, /pricecuts, and /stale - try one."
+USAGE_REPLY = (
+    "I answer /stats, /pricecuts, and /stale - add a search name to filter,"
+    " like /stats civic."
+)
 
 
 @dataclass
@@ -424,12 +427,16 @@ def _handle_commands(
         text = update.text.strip().lower()
         if not text.startswith("/"):
             continue
-        if text.startswith("/stats"):
-            reply = explore.stats_view(conn, settings.max_price, settings.max_miles)
-        elif text.startswith("/pricecuts"):
-            reply = explore.pricecuts_view(conn)
-        elif text.startswith("/stale"):
-            reply = explore.stale_view(conn)
+        parts = text.split(maxsplit=1)
+        arg = parts[1].strip() if len(parts) > 1 else None
+        if parts[0] == "/stats":
+            reply = explore.stats_view(
+                conn, settings.max_price, settings.max_miles, search_name=arg
+            )
+        elif parts[0] == "/pricecuts":
+            reply = explore.pricecuts_view(conn, search_name=arg)
+        elif parts[0] == "/stale":
+            reply = explore.stale_view(conn, search_name=arg)
         else:
             reply = USAGE_REPLY
         try:
