@@ -19,7 +19,7 @@ Alerts land in Telegram; data lands in `data/cars.db`.
 
 ## Politeness (why this isn't abusive)
 
-One list-page fetch per interval (default ~10 min) plus one detail fetch per *new* listing that passes your price filter — the same listings you would open manually while checking your saved search. Requests carry jitter and back off on rate limits. The whole budget stays in the low hundreds of requests per day.
+One list-page fetch per interval (default ~10 min) per search, plus one detail fetch per *new* listing that passes your price filter — the same listings you would open manually while checking your saved search. Requests carry jitter and back off on rate limits. Multiple searches multiply the list-fetch line linearly; the config caps them at 5 to keep the total budget honest.
 
 ## Exploring your data
 

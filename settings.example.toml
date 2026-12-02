@@ -15,6 +15,16 @@ max_miles = 120000      # odometer ceiling; listings over this are ignored
 # means real request volume. Your saved search URL already does this right.
 search_url = "https://sfbay.craigslist.org/search/sby/cta?max_price=9500&max_auto_miles=120000"
 
+# --- US-006 knobs: multiple targeted searches (optional) ---
+# Define named watches, each with its own budget. Omit this section to keep
+# the single search above (it becomes a watch named "main"). Cap: 5 searches
+# (~64 list fetches/day each at the default cadence).
+# [[searches]]
+# name = "civic"
+# url = "https://sfbay.craigslist.org/search/sby/cta?query=civic&max_price=8000&max_auto_miles=120000"
+# max_price = 8000        # optional: falls back to [budget]
+# max_miles = 120000      # optional: falls back to [budget]
+
 [polling]
 interval_minutes = 10   # minutes between checks during peak posting hours
 offpeak_interval_minutes = 30  # slower cadence outside peak hours

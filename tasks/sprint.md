@@ -95,3 +95,20 @@ The schema applies when the container restarts: `docker compose up -d --build` a
 - update flow on usrv-01: `docker compose up -d --build` (or re-scp a fresh bundle)
 - detail-HTML retention landed just before the move (`ec287d8`): all future detail pages retained on disk
 
+## Sprint 4 — US-006 multiple targeted searches
+
+**Status: BUILT (2026-12-01). QA: PASS — 134 tests green, all six acceptance criteria unit-proven; deploy to usrv-01 pending.** Story: `docs/stories/US-006.md` (Gate 1 approved). Architecture: ADR-006 (accepted).
+
+### Epic: mycraigslist v1
+
+### US-006 — multiple targeted searches
+- [x] T28 config: `SearchConfig` + `[[searches]]` parsing, legacy fallback as `main`, politeness cap 5 (`d8e2061`)
+- [x] T29 store: `search_name` column (idempotent migration) + first-claim upsert (`e84a59f`)
+- [x] T30 runner: poll every search per cycle, per-search hash dedupe + failure isolation, watchdog per search (`9b33e2e`)
+- [x] T31 notify: alerts and digest payloads carry the search label (`1bac6ff`)
+- [x] T32 explore: `/stats` `/pricecuts` `/stale` accept a search-name filter; command args parsed (`b455223`)
+- [ ] T33 verify live on usrv-01 — add `[[searches]]` to settings.toml, `docker compose up -d --build`, confirm labeled alerts and a filtered `/stats civic`
+
+### Deploy note
+Legacy settings keep working unchanged (one search named `main`). New searches activate when `settings.toml` gains a `[[searches]]` array and the container restarts: `docker compose up -d --build`.
+
