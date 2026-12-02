@@ -20,7 +20,7 @@
 - [x] T11 score gate + digest queueing
 - [x] T12 daily digest (ranked, chunked, restart-safe)
 - [x] T13 adaptive cadence + quiet hours
-- [x] T14 verify US-002 criteria — live: seed -> score -> push (82/100 Sonata) verified; PENDING-LIVE: digest send at 09:00 + quiet-hours routing (time-gated, unit-proven — confirm at next "check the watcher")
+- [x] T14 verify US-002 criteria — live: seed -> score -> push (82/100 Sonata) verified; digest send at 09:00 + quiet-hours routing CONFIRMED LIVE on usrv-01 (2026-12-01)
 
 ## Post-ship fixes (code review gate)
 - [x] network-level Telegram failures no longer crash the loop (blocker)
@@ -50,7 +50,7 @@ US-003 enters Sprint 2 below; US-004 (proactive watches) and email snapshot stay
 - [x] T17 explore: `stats_view` + title-derived model grouping (edit-distance ≤ 1) — ~2h — no deps (`aaa474e`)
 - [x] T18 explore: `pricecuts_view` + `stale_view` + "not enough data yet" fallback — ~1-2h — needs T17 (`aaa474e`)
 - [x] T19 runner: ~30s tick loop, command dispatch, unknown-command reply, offset persistence — ~1-2h — needs T15+T16+T18 (`4fa228c`; `wait_with_ticks` swallows per-tick failures)
-- [x] T20 verify AC1–AC6 — ~1h — needs T19 (all six unit-proven; PENDING-LIVE: real Telegram round-trip — send `/stats` to the live bot)
+- [x] T20 verify AC1–AC6 — ~1h — needs T19 (all six unit-proven; real Telegram round-trip CONFIRMED LIVE on usrv-01, 2026-12-01 — `/stats` answered in owner chat)
 
 ## Sprint 2 risks
 
