@@ -114,7 +114,7 @@ Legacy settings keep working unchanged (one search named `main`). New searches a
 
 ## Sprint 5 — US-007 chat-managed searches
 
-**Status: PLANNED (2026-12-01 — Gate 2 breakdown, awaiting human gate).** Story: `docs/stories/US-007.md` (Gate 1 approved). Audit: `docs/audits/US-007-ux-audit.md`. Architecture: ADR-007 (proposed — Architect gate pending).
+**Status: PLANNED (2026-12-01 — Gates 1–3 passed; awaiting Gate 4 human sign-off before any code).** Story: `docs/stories/US-007.md` (Gate 1 approved). Audit: `docs/audits/US-007-ux-audit.md`. Architecture: ADR-007 **accepted** with Architect constraints (verdict: Yes — see ADR-007 "Constraints" section).
 
 ### Epic: mycraigslist v1
 
