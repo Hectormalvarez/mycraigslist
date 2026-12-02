@@ -144,6 +144,42 @@ def test_tg_state_roundtrip_and_overwrite(tmp_path) -> None:
     assert get_state(conn, "last_update_id") == "57"
 
 
+def test_migration_adds_search_name_to_legacy_database(tmp_path) -> None:
+    db = tmp_path / "cars.db"
+    legacy = sqlite3.connect(db)
+    legacy.execute(
+        """
+        CREATE TABLE listings (
+            listing_id TEXT PRIMARY KEY,
+            first_seen TEXT NOT NULL,
+            last_seen TEXT NOT NULL,
+            title TEXT NOT NULL,
+            price INTEGER,
+            location TEXT NOT NULL DEFAULT '',
+            url TEXT NOT NULL,
+            year INTEGER,
+            raw_json TEXT NOT NULL
+        )
+        """
+    )
+    legacy.commit()
+    legacy.close()
+    conn = connect(db)
+    columns = {r[1] for r in conn.execute("PRAGMA table_info(listings)")}
+    assert "search_name" in columns
+
+
+def test_search_attribution_is_first_claim(tmp_path) -> None:
+    conn = connect(tmp_path / "cars.db")
+    fresh_one = upsert_listings(conn, [row()], search_name="civic")
+    assert len(fresh_one) == 1
+    assert get_listing(conn, "TOK1")["search_name"] == "civic"
+
+    fresh_two = upsert_listings(conn, [row()], search_name="tacoma")
+    assert fresh_two == []  # already known: not fresh for any search
+    assert get_listing(conn, "TOK1")["search_name"] == "civic"  # first-claim holds
+
+
 def test_migration_adds_market_age_columns_to_old_database(tmp_path) -> None:
     db = tmp_path / "cars.db"
     legacy = sqlite3.connect(db)

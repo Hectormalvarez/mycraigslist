@@ -26,7 +26,8 @@ CREATE TABLE IF NOT EXISTS listings (
     seller_type TEXT,
     url         TEXT NOT NULL,
     year        INTEGER,
-    raw_json    TEXT NOT NULL
+    raw_json    TEXT NOT NULL,
+    search_name TEXT
 );
 
 CREATE TABLE IF NOT EXISTS listing_snapshots (
@@ -106,13 +107,21 @@ def connect(db_path: str | Path) -> sqlite3.Connection:
     _ensure_column(conn, "listings", "posted_at", "TEXT")
     _ensure_column(conn, "listings", "updated_at", "TEXT")
     _ensure_column(conn, "listings", "detail_html", "TEXT")
+    _ensure_column(conn, "listings", "search_name", "TEXT")
     return conn
 
 
 def upsert_listings(
-    conn: sqlite3.Connection, rows: list[ListingRow], now: str | None = None
+    conn: sqlite3.Connection,
+    rows: list[ListingRow],
+    now: str | None = None,
+    search_name: str | None = None,
 ) -> list[ListingRow]:
-    """Insert or refresh rows; return the ones seen for the first time."""
+    """Insert or refresh rows; return the ones seen for the first time.
+
+    `search_name` is first-claim (US-006): the first search that sees a
+    posting owns it forever; later searches only refresh `last_seen`.
+    """
     now = now or utcnow_iso()
     existing = {lid for (lid,) in conn.execute("SELECT listing_id FROM listings")}
     fresh = [row for row in rows if row.listing_id not in existing]
@@ -122,15 +131,16 @@ def upsert_listings(
             """
             INSERT INTO listings
                 (listing_id, first_seen, last_seen, title, price, miles,
-                 location, url, year, raw_json)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 location, url, year, raw_json, search_name)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(listing_id) DO UPDATE SET
                 last_seen = excluded.last_seen,
                 title = excluded.title,
                 price = excluded.price,
                 miles = COALESCE(excluded.miles, listings.miles),
                 location = excluded.location,
-                raw_json = excluded.raw_json
+                raw_json = excluded.raw_json,
+                search_name = COALESCE(listings.search_name, excluded.search_name)
             """,
             (
                 row.listing_id,
@@ -143,6 +153,7 @@ def upsert_listings(
                 row.url,
                 row.year,
                 json.dumps(asdict(row), sort_keys=True),
+                search_name,
             ),
         )
         _snapshot_if_price_changed(conn, row, now)
@@ -202,7 +213,8 @@ def update_listing(
 
 def get_listing(conn: sqlite3.Connection, listing_id: str) -> dict | None:
     row = conn.execute(
-        "SELECT listing_id, title, price, miles, location, url, year, seller_type"
+        "SELECT listing_id, title, price, miles, location, url, year, seller_type,"
+        " search_name"
         " FROM listings WHERE listing_id = ?",
         (listing_id,),
     ).fetchone()
@@ -217,6 +229,7 @@ def get_listing(conn: sqlite3.Connection, listing_id: str) -> dict | None:
         "url",
         "year",
         "seller_type",
+        "search_name",
     )
     return dict(zip(keys, row))
 
