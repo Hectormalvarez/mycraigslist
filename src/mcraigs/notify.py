@@ -22,8 +22,10 @@ class SendMessageError(Exception):
     """Raised when Telegram rejects or cannot receive a message."""
 
 
-def format_alert(listing: dict, score_value: int | None = None) -> str:
-    """The message a user actually reads: title, price, mileage, link."""
+def format_alert(
+    listing: dict, score_value: int | None = None, search_name: str | None = None
+) -> str:
+    """The message a user actually reads: search label, title, price, miles."""
     title = listing.get("title") or "Untitled listing"
     price = listing.get("price")
     price_str = f"${price:,}" if isinstance(price, int) else "price n/a"
@@ -33,9 +35,10 @@ def format_alert(listing: dict, score_value: int | None = None) -> str:
     seller = listing.get("seller_type")
     seller_str = f" \u00b7 {seller}" if seller else ""
     url = listing.get("url") or ""
+    label = f"[{search_name}] " if search_name else ""
     score_line = f"\nscore {score_value}/100" if score_value is not None else ""
     return (
-        f"\U0001f697 {html.escape(title[:200])}\n"
+        f"\U0001f697 {label}{html.escape(title[:200])}\n"
         f"{price_str} \u00b7 {miles_str}{seller_str} \u00b7 {html.escape(location[:80])}"
         f"{score_line}\n"
         f"{url}"
@@ -168,12 +171,13 @@ def queue_and_deliver(
     bot_token: str,
     chat_id: str,
     score_value: int | None = None,
+    search_name: str | None = None,
 ) -> bool:
     """Queue one listing's alert and try to send it immediately.
 
     Returns True when the message went out (or was already delivered).
     """
-    payload = format_alert(listing, score_value)
+    payload = format_alert(listing, score_value, search_name=search_name)
     store.queue_alert(conn, listing["listing_id"], TELEGRAM_CHANNEL, payload)
     deliver_pending(conn, client, bot_token, chat_id)
     (status,) = conn.execute(

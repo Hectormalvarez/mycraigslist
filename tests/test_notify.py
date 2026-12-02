@@ -39,6 +39,15 @@ def test_format_alert_carries_everything() -> None:
     assert "https://x.test/view/d/a/TOK1" in text
 
 
+def test_format_alert_labels_the_search_when_given() -> None:
+    labeled = notify.format_alert(make_listing(), search_name="tacoma")
+    assert "[tacoma]" in labeled
+    assert "2015 Subaru Outback" in labeled  # title still intact after label
+
+    unlabeled = notify.format_alert(make_listing())
+    assert "[" not in unlabeled  # legacy callers stay label-free
+
+
 def test_format_alert_handles_unknown_miles() -> None:
     listing = make_listing() | {"miles": None}
     assert "mileage n/a" in notify.format_alert(listing)
