@@ -1,5 +1,7 @@
 """US-007R M4: urlseed parsing, settings, cards, PTB wiring smoke test."""
 
+import asyncio
+
 import pytest
 
 from mcraigs.v2 import cards, store, urlseed, watches
@@ -337,6 +339,26 @@ def test_watch_history_keeps_every_version(tmp_path):
     assert len(store.watch_versions(conn, "civic")) == 3
 
 
+def test_watch_history_adopts_a_watch_that_predates_the_trail(tmp_path):
+    conn = store.connect(tmp_path / "cars.db")
+    conn.execute(
+        "INSERT INTO watches (name, url, max_price, max_miles, paused, created_at)"
+        " VALUES (?,?,?,?,0,?)",
+        ("legacy", "https://x.test/s?query=honda+odyssey", 12000, 140000,
+         "2026-11-01T00:00:00+00:00"),
+    )
+    conn.commit()
+    assert store.watch_versions(conn, "legacy") == []
+
+    assert watches.adopt_existing_history(conn) == 1
+    adopted = store.watch_versions(conn, "legacy")[0]
+    assert adopted["reason"] == "adopted"
+    assert adopted["keywords"] == "honda odyssey"
+    assert adopted["changed_at"] == "2026-11-01T00:00:00+00:00"  # its own birthday
+
+    assert watches.adopt_existing_history(conn) == 0  # never twice
+
+
 def test_watch_history_follows_a_rename_and_survives_a_drop(tmp_path):
     conn = store.connect(tmp_path / "cars.db")
     watches.upsert_watch(conn, "civic", "https://x.test/s?query=civic", 12000, 140000)
@@ -349,3 +371,63 @@ def test_watch_history_follows_a_rename_and_survives_a_drop(tmp_path):
 
     watches.delete_watch(conn, "hatch")
     assert len(store.watch_versions(conn, "hatch")) == 2  # dropped, not erased
+
+
+class _Query:
+    """The slice of telegram.CallbackQuery the bridge actually touches."""
+
+    def __init__(self):
+        self.text, self.markup, self.answers = None, None, []
+
+    async def edit_message_text(self, text, reply_markup=None, parse_mode=None):
+        self.text, self.markup = text, reply_markup
+
+    async def answer(self, *args, **kwargs):
+        self.answers.append(args[0] if args else "")
+
+
+def _seed_hit(conn, listing_id, title, price, miles, year, watch_name):
+    now = store.utcnow_iso()
+    conn.execute(
+        "INSERT INTO listings (listing_id, first_seen, last_seen, title, price,"
+        " miles, location, url, year, raw_json) VALUES (?,?,?,?,?,?,?,?,?,?)",
+        (listing_id, now, now, title, price, miles, "austin",
+         f"https://x.test/{listing_id}", year, "{}"),
+    )
+    conn.execute(
+        "INSERT INTO watch_hits (listing_id, watch_name, first_hit_at, last_hit_at)"
+        " VALUES (?,?,?,?)",
+        (listing_id, watch_name, now, now),
+    )
+    conn.commit()
+
+
+def test_car_callbacks_render_the_list_then_the_car(tmp_path):
+    s = settings_mod.load_settings(write_settings(tmp_path, MINIMAL))
+    conn = store.connect(tmp_path / "cars.db")
+    watches.upsert_watch(conn, "civic", "https://x.test/s?query=civic", 12000, 140000)
+    _seed_hit(conn, "c1", "2012 Honda Civic LX", 5000, 100000, 2012, "civic")
+    bridge = Bridge(s, conn)
+
+    listing = _Query()
+    asyncio.run(bridge._cars_callback(listing, "civic", "b2"))
+    assert "Cars \u00b7 4-6k" in listing.text
+    assert listing.markup["inline_keyboard"][1][0]["callback_data"] == "cc:civic:c1"
+
+    car = _Query()
+    asyncio.run(bridge._car_callback(car, "civic", "c1"))
+    assert "Honda Civic LX" in car.text and "100,000 mi" in car.text
+    assert car.markup["inline_keyboard"][-1][0]["callback_data"] == "cr:civic:b2p0"
+
+    gone = _Query()
+    asyncio.run(bridge._car_callback(gone, "civic", "does-not-exist"))
+    assert gone.answers and "gone" in gone.answers[0]
+    assert gone.markup is None  # a vanished listing renders nothing
+
+    unscoped = _Query()
+    asyncio.run(bridge._cars_callback(unscoped, cards.NO_WATCH, None))
+    assert "Honda Civic LX" in unscoped.text  # '-' means the unscoped pool
+
+    dropped = _Query()
+    asyncio.run(bridge._cars_callback(dropped, "no-such-watch", None))
+    assert dropped.answers and "dropped" in dropped.answers[0]

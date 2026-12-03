@@ -144,6 +144,31 @@ def set_budgets(
         _record_version(conn, name, watch.url, max_price, max_miles, "limits")
 
 
+def adopt_existing_history(conn: sqlite3.Connection) -> int:
+    """Give watches that predate the trail a starting row, once each.
+
+    A watch created before `watch_history` existed has no record of what it
+    first asked for, which would read later as if its query never changed.
+    `created_at` is the honest timestamp: that is when this search began.
+    """
+    written = 0
+    for watch in list_watches(conn):
+        if store.watch_versions(conn, watch.name):
+            continue
+        store.record_watch_version(
+            conn,
+            watch.name,
+            watch.url,
+            urlseed.keywords_from_url(watch.url),
+            watch.max_price,
+            watch.max_miles,
+            "adopted",
+            watch.created_at or None,
+        )
+        written += 1
+    return written
+
+
 def set_paused(conn: sqlite3.Connection, name: str, paused: bool) -> None:
     conn.execute(
         "UPDATE watches SET paused = ? WHERE name = ?", (int(paused), name)

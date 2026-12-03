@@ -75,6 +75,11 @@ class Bridge:
                 BotCommand("shortlist", "your saved cars"),
             ]
         )
+        # A watch that predates watch_history gets one starting row, so the
+        # trail never reads as "this search always was what it is now".
+        adopted = watches.adopt_existing_history(self.conn)
+        if adopted:
+            log.info("watch_history: adopted %d existing watch(es)", adopted)
         await app.bot.send_message(
             chat_id=int(self.settings.chat_id),
             text=cards.startup_card(watches.count_watches(self.conn)),
@@ -170,11 +175,42 @@ class Bridge:
             return
         data = market.page_data(self.conn, page, watch=watch)
         text, markup = cards.market_card(page, data)
+        await self._edit_market(query, text, markup)
+
+    async def _edit_market(self, query, text: str, markup: dict) -> None:
+        """Edit the market message in place, tolerating "not modified"."""
         try:
             await query.edit_message_text(text, reply_markup=markup, parse_mode="HTML")
         except Exception:  # noqa: BLE001 - "message is not modified" is not an error
-            log.debug("market page edit skipped", exc_info=True)
+            log.debug("market edit skipped", exc_info=True)
         await query.answer()
+
+    @staticmethod
+    def _car_scope(watch: str | None) -> str | None:
+        """`-` in a car callback means the unscoped pool, not a watch named '-'."""
+        return None if watch in (None, cards.NO_WATCH) else watch
+
+    async def _cars_callback(self, query, watch: str, token: str | None) -> None:
+        """`cr:<watch>:<band><page>` - one screen of individual cars."""
+        scope = self._car_scope(watch)
+        if scope is not None and watches.get_watch(self.conn, scope) is None:
+            await query.answer("That watch was dropped.")
+            await self._show_market_chooser(query)
+            return
+        band, index = market.parse_car_token(token)
+        data = market.page_data(self.conn, "car", watch=scope, band=band, index=index)
+        text, markup = cards.car_list_card(data)
+        await self._edit_market(query, text, markup)
+
+    async def _car_callback(self, query, watch: str, listing_id: str) -> None:
+        """`cc:<watch>:<listing_id>` - everything the watcher stored about one car."""
+        scope = self._car_scope(watch)
+        detail = market.car_detail(self.conn, listing_id, watch=scope)
+        if detail is None:
+            await query.answer("That listing is gone.")
+            return
+        text, markup = cards.car_card(detail, scope)
+        await self._edit_market(query, text, markup)
 
     async def _show_market_chooser(self, query) -> None:
         text, markup = cards.market_watches_card(self._market_items())
@@ -227,6 +263,12 @@ class Bridge:
                 await self._setup_callback(query, parts)
             elif parts[0] == "mk":
                 await self._market_callback(query, parts[1:])
+            elif parts[0] == cards.CAR_LIST and len(parts) >= 2:
+                await self._cars_callback(
+                    query, parts[1], parts[2] if len(parts) > 2 else None
+                )
+            elif parts[0] == cards.CAR_ONE and len(parts) == 3:
+                await self._car_callback(query, parts[1], parts[2])
             elif parts[0] == "wk" and len(parts) == 3:
                 await self._watch_callback(query, parts[1], parts[2])
             elif parts[0] == "tg" and len(parts) == 3:
@@ -432,9 +474,18 @@ class Bridge:
             await query.answer("Unknown action.")
             return
         store.set_listing_status(self.conn, listing_id, status)
-        listing = store.get_listing(self.conn, listing_id)
-        if listing is not None and query.message is not None:
-            _, markup = cards.alert_card(listing, "")
+        # Swap the button on the card that was tapped. Prefer the message's own
+        # keyboard: a car page has rows an alert card does not, and rebuilding
+        # from alert_card would silently drop them.
+        markup = None
+        current = getattr(query.message, "reply_markup", None)
+        if current is not None:
+            markup = current.to_dict()
+        if markup is None:
+            listing = store.get_listing(self.conn, listing_id)
+            if listing is not None:
+                _, markup = cards.alert_card(listing, "")
+        if markup is not None:
             await query.edit_message_reply_markup(
                 cards.triage_confirmed(markup, listing_id, status)
             )
