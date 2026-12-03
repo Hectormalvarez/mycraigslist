@@ -33,7 +33,8 @@ search configuration lives in any file.
 - **One message** — the bot keeps a single card alive and edits it in place, so
   the chat never fills with stale keyboards. `/home` (or `/start`) is the
   dashboard: pool size, cars added today, shortlisted, poll age, one line per
-  search, and every way in. Every card carries `🏠 Home`.
+  search, and every way in. Dashboards carry `as of 23:09` and a `🔄 Refresh`,
+  because the counts are a snapshot. Every card carries `🏠 Home`.
 - **Alert cards** — photo (when Craigslist allows hotlinking), price, miles,
   `📉` drop badge, watch label; buttons: Open · Shortlist · Hide. A burst of new
   cars arrives as **one** card listing them, with a button per car.
