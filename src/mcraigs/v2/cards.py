@@ -33,6 +33,7 @@ namespace is length-checked before it is dispatched.
 from __future__ import annotations
 
 import html
+from dataclasses import dataclass
 from datetime import datetime
 
 from mcraigs.v2 import flows, market, scraper, store, watches
@@ -44,28 +45,24 @@ RADIUS_PRESETS = (25, 50, 100)
 NONE = "x"  # callback-data encoding for "no limit"
 
 
-def _pair(low: int, high: int) -> tuple[int, int]:
-    return low, high
-
-
 def price_choices(current: int | None) -> tuple[int, int]:
     """Lower/higher around the current cap: ±$2,000, floor $500."""
     if current is None:
-        return _pair(8000, 12000)
+        return 8000, 12000
     return max(500, current - 2000), current + 2000
 
 
 def miles_choices(current: int | None) -> tuple[int, int]:
     """Lower/higher around the current ceiling: ±20k, floor 10k."""
     if current is None:
-        return _pair(100000, 140000)
+        return 100000, 140000
     return max(10000, current - 20000), current + 20000
 
 
 def radius_choices(current: int | None) -> tuple[int, int]:
     """Lower/higher around the current radius: ±25 mi, floor 5."""
     if current is None:
-        return _pair(25, 50)
+        return 25, 50
     return max(5, current - 25), current + 25
 
 
@@ -93,9 +90,63 @@ def _decode(value: str) -> int | None:
     return None if value == NONE else int(value)
 
 
+@dataclass(frozen=True)
+class SetupTap:
+    """One tap on the setup card, decoded from its `st:` callback data.
+
+    `price` and `miles` are the limits as drawn on that card; `value` is the
+    extra field the verb needs - a preset amount, "c" for "ask me to type it",
+    or o/d/a for who may list. Decoding lives beside the grammar so the two
+    cannot drift apart, and the UI layer never parses callback data itself.
+    """
+
+    name: str
+    price: int | None
+    miles: int | None
+    verb: str
+    value: str = ""
+
+
+def parse_setup(parts: list[str]) -> SetupTap:
+    """Decode `st:<name>:<price>:<miles>:<verb>[:<value>]` into a SetupTap.
+
+    A payload too short to be a setup tap raises ValueError, exactly as the
+    positional unpack this replaces did; Telegram only ever sends the buttons
+    this module built, so that is a bug rather than input to handle.
+    """
+    _, name, price_raw, miles_raw, verb = parts[:5]
+    return SetupTap(
+        name=name,
+        price=_decode(price_raw),
+        miles=_decode(miles_raw),
+        verb=verb,
+        value=parts[5] if len(parts) > 5 else "",
+    )
+
+
+# The four exits every card can carry. They are built once so the emoji, the
+# label and the callback data cannot drift between screens - a Home that says
+# "hm:home" on one card and "hm:start" on another is a dead end.
+def _home() -> dict:
+    return {"text": "\U0001f3e0 Home", "callback_data": "hm:home"}
+
+
+def _watches() -> dict:
+    return {"text": "\U0001f4e1 Watches", "callback_data": "wk:home"}
+
+
+def _shortlist() -> dict:
+    return {"text": "\u2b50 Shortlist", "callback_data": "hm:shortlist"}
+
+
+def _refresh(data: str) -> dict:
+    """Re-render the card you are looking at; `data` is the route that redraws it."""
+    return {"text": "\U0001f504 Refresh", "callback_data": data}
+
+
 def home_only() -> dict:
     """The one button a plain-text card needs so it is never a dead end."""
-    return {"inline_keyboard": [[{"text": "\U0001f3e0 Home", "callback_data": "hm:home"}]]}
+    return {"inline_keyboard": [[_home()]]}
 
 
 def _stamp(moment: datetime | None = None) -> str:
@@ -185,7 +236,7 @@ def setup_card(seed: Seed, max_price: int | None, max_miles: int | None) -> tupl
     )
     # A pasted URL you did not mean to paste needs a way out that does not
     # involve creating a watch.
-    rows.append([{"text": "\U0001f3e0 Home", "callback_data": "hm:home"}])
+    rows.append([_home()])
     return text, {"inline_keyboard": rows}
 
 
@@ -209,7 +260,7 @@ def flow_picker_card() -> tuple[str, dict]:
     rows.append(
         [{"text": "\U0001f4ce Paste a URL instead", "callback_data": "hm:paste"}]
     )
-    rows.append([{"text": "\U0001f3e0 Home", "callback_data": "hm:home"}])
+    rows.append([_home()])
     return "\n".join(lines), {"inline_keyboard": rows}
 
 
@@ -226,7 +277,32 @@ def keywords_prompt_card(flow, reminder: bool = False) -> tuple[str, dict]:
             body += "\nSend - to watch the whole category instead."
     return (
         f"\U0001f50d {flow.label}\n{body}",
-        {"inline_keyboard": [[{"text": "\U0001f3e0 Home", "callback_data": "hm:home"}]]},
+        {"inline_keyboard": [[_home()]]},
+    )
+
+
+def _watch_title(watch: watches.Watch, stats: dict) -> str:
+    """'• civic — honda civic · owner': the line that names one search.
+
+    The pause mark and the purveyor filter live here so both dashboards say
+    them the same way, and the search's own words win over its slug - `civic`
+    on its own says nothing about what is being hunted.
+    """
+    state = " \u23f8" if watch.paused else ""
+    keywords = stats.get("keywords") or "any car"
+    listed = f" \u00b7 {stats['purveyor']}" if stats.get("purveyor") else ""
+    return f"\u2022 {watch.name}{state} \u2014 {keywords}{listed}"
+
+
+def _watch_limits(watch: watches.Watch, stats: dict) -> str:
+    """'   ≤$12,000 / 140k mi · 7 in budget': the indented budget line.
+
+    Indented because it describes the search above it; callers append whichever
+    extra counts that dashboard is about.
+    """
+    return (
+        f"   \u2264{_money(watch.max_price)} / {_miles(watch.max_miles)}"
+        f" \u00b7 {stats.get('in_budget', 0)} in budget"
     )
 
 
@@ -253,13 +329,9 @@ def watches_card(
         )
     rows: list[list[dict]] = []
     for watch, stats in items:
-        state = " \u23f8" if watch.paused else ""
-        keywords = stats.get("keywords") or "any car"
-        listed = f" \u00b7 {stats['purveyor']}" if stats.get("purveyor") else ""
-        lines.append(f"\u2022 {watch.name}{state} \u2014 {keywords}{listed}")
-        footer = (
-            f"   \u2264{_money(watch.max_price)} / {_miles(watch.max_miles)}"
-            f" \u00b7 {stats.get('in_budget', 0)} in budget"
+        lines.append(_watch_title(watch, stats))
+        footer = _watch_limits(watch, stats)
+        footer += (
             f" \u00b7 {stats.get('active', 0)} active"
             f" \u00b7 {stats.get('seen', 0)} seen"
         )
@@ -291,12 +363,7 @@ def watches_card(
     lines.append(_stamp(updated_at))
     # Both exits on every dashboard: home is where a search is chosen, refresh
     # re-reads the counts this card can only show as they were when drawn.
-    rows.append(
-        [
-            {"text": "\U0001f3e0 Home", "callback_data": "hm:home"},
-            {"text": "\U0001f504 Refresh", "callback_data": "wk:home"},
-        ]
-    )
+    rows.append([_home(), _refresh("wk:home")])
     return "\n".join(lines), {"inline_keyboard": rows}
 
 
@@ -332,15 +399,11 @@ def home_card(
             f"{scraper.poll_interval_minutes(12, len(items))}m while they share"
             " one request budget"
         )
-    for watch, watch_stats_ in items:
-        state = " \u23f8" if watch.paused else ""
-        keywords = watch_stats_.get("keywords") or "any car"
-        listed = f" \u00b7 {watch_stats_['purveyor']}" if watch_stats_.get("purveyor") else ""
-        lines.append(f"\u2022 {watch.name}{state} \u2014 {keywords}{listed}")
+    for watch, watch_stats in items:
+        lines.append(_watch_title(watch, watch_stats))
         lines.append(
-            f"   \u2264{_money(watch.max_price)} / {_miles(watch.max_miles)}"
-            f" \u00b7 {watch_stats_.get('in_budget', 0)} in budget"
-            f" \u00b7 {watch_stats_.get('active', 0)} active"
+            _watch_limits(watch, watch_stats)
+            + f" \u00b7 {watch_stats.get('active', 0)} active"
         )
     if not items:
         lines.append("No searches yet \u2014 paste a Craigslist search URL to start one.")
@@ -351,7 +414,7 @@ def home_card(
         rows.append(
             [
                 {"text": "\U0001f4ca Market", "callback_data": f"mk:{name}:overview"},
-                {"text": "\u2b50 Shortlist", "callback_data": "hm:shortlist"},
+                _shortlist(),
             ]
         )
     else:
@@ -366,12 +429,12 @@ def home_card(
                     }
                 ]
             )
-        rows.append([{"text": "\u2b50 Shortlist", "callback_data": "hm:shortlist"}])
+        rows.append([_shortlist()])
     rows.append(
         [
-            {"text": "\U0001f4e1 Watches", "callback_data": "wk:home"},
+            _watches(),
             {"text": "\u2795 Add search", "callback_data": "hm:add"},
-            {"text": "\U0001f504 Refresh", "callback_data": "hm:home"},
+            _refresh("hm:home"),
         ]
     )
     return "\n".join(lines), {"inline_keyboard": rows}
@@ -402,7 +465,7 @@ def alert_digest_card(entries: list[dict]) -> tuple[str, dict]:
         )
     if len(entries) > 5:
         lines.append(f"\u2026 and {len(entries) - 5} more in the market")
-    rows.append([{"text": "\U0001f3e0 Home", "callback_data": "hm:home"}])
+    rows.append([_home()])
     return "\n".join(lines), {"inline_keyboard": rows}
 
 
@@ -437,7 +500,7 @@ def alert_card(
                 {"text": "\u2b50 Shortlist", "callback_data": f"tg:{lid}:shortlist"},
                 {"text": "\U0001f648 Hide", "callback_data": f"tg:{lid}:hide"},
             ],
-            [{"text": "\U0001f3e0 Home", "callback_data": "hm:home"}],
+            [_home()],
         ]
     }
 
@@ -497,8 +560,8 @@ def gone_card(listing: dict) -> tuple[str, dict]:
     )
     markup = {
         "inline_keyboard": [
-            [{"text": "\u2b50 Shortlist", "callback_data": "hm:shortlist"}],
-            [{"text": "\U0001f3e0 Home", "callback_data": "hm:home"}],
+            [_shortlist()],
+            [_home()],
         ]
     }
     return text, markup
@@ -609,11 +672,12 @@ def _nav(
     ]
     # Every page carries both exits: home is where a search is chosen, watches
     # is where it is managed. Neither is a dead end for the other. The third
-    # button re-renders *this* page, because a card is a snapshot.
+    # button re-renders *this* page, because a card is a snapshot. It is a bare
+    # glyph to leave room for the other two labels on a phone.
     rows.append(
         [
-            {"text": "\U0001f4e1 Watches", "callback_data": "wk:home"},
-            {"text": "\U0001f3e0 Home", "callback_data": "hm:home"},
+            _watches(),
+            _home(),
             {"text": "\U0001f504", "callback_data": f"{prefix}:{page}"},
         ]
     )
@@ -687,6 +751,31 @@ def _header(page: str, data: dict) -> str:
     return text
 
 
+def _pre(header: str, lines: list[str]) -> str:
+    """Header, then a monospace table, then nothing.
+
+    Telegram renders proportional text by default; a chart or a column of
+    prices only lines up inside <pre>. Every dynamic string in `lines` is
+    already escaped by the caller, because <pre> is still HTML to Telegram.
+    """
+    return header + "\n<pre>" + "\n".join(lines) + "</pre>"
+
+
+def _price_page(page: str, data: dict, lines: list[str]) -> tuple[str, dict]:
+    """The two pages that draw price bands also carry a button per band.
+
+    Sharing this keeps the band buttons glued to the chart that drew them: a
+    band list without its buttons is a dead chart, and buttons without a chart
+    are numbers with no scale.
+    """
+    cohort = data["cohort"]
+    markup = _nav(page, cohort.watch_name, cohort.flow.pages)
+    markup["inline_keyboard"] = _with_bands(
+        markup["inline_keyboard"], data["bands"], cohort.watch_name
+    )
+    return _pre(_header(page, data), lines), markup
+
+
 def market_overview(data: dict) -> tuple[str, dict]:
     cohort, summary, health = data["cohort"], data["summary"], data["health"]
     bands = data["bands"]
@@ -711,10 +800,7 @@ def market_overview(data: dict) -> tuple[str, dict]:
         f"dups {cohort.duplicates} \u00b7 excluded {cohort.stubs}",
         f"flags {health['flagged']} \u00b7 tracked {cohort.tracked}",
     ]
-    text = _header("overview", data) + "\n<pre>" + "\n".join(lines) + "</pre>"
-    markup = _nav("overview", cohort.watch_name, cohort.flow.pages)
-    markup["inline_keyboard"] = _with_bands(markup["inline_keyboard"], bands, cohort.watch_name)
-    return text, markup
+    return _price_page("overview", data, lines)
 
 
 def market_price(data: dict) -> tuple[str, dict]:
@@ -728,12 +814,7 @@ def market_price(data: dict) -> tuple[str, dict]:
         if summary["miles_median"]:
             lines.append(f"miles med {summary['miles_median']:,}")
         lines.append(f"miles known {summary['miles_n']}/{summary['n']}")
-    text = _header("price", data) + "\n<pre>" + "\n".join(lines) + "</pre>"
-    markup = _nav("price", data["cohort"].watch_name, data["cohort"].flow.pages)
-    markup["inline_keyboard"] = _with_bands(
-        markup["inline_keyboard"], bands, data["cohort"].watch_name
-    )
-    return text, markup
+    return _price_page("price", data, lines)
 
 
 def market_years(data: dict) -> tuple[str, dict]:
@@ -746,7 +827,7 @@ def market_years(data: dict) -> tuple[str, dict]:
         lines.append(f"{item['year']}  {item['n']:>2}  {_k(item['median']):>6}")
     if profile["folded"]:
         lines.append(f"+{profile['folded']} thin years")
-    text = _header("years", data) + "\n<pre>" + "\n".join(lines) + "</pre>"
+    text = _pre(_header("years", data), lines)
     return text, _nav("years", data["cohort"].watch_name, data["cohort"].flow.pages)
 
 
@@ -786,7 +867,7 @@ def market_makes(data: dict) -> tuple[str, dict]:
     if leader["top_models"]:
         models = ", ".join(f"{name} {n}" for name, n in leader["top_models"])
         lines += ["", f"{leader['make'][:12]}: {models}"[:34]]
-    text = _header("makes", data) + "\n<pre>" + "\n".join(lines) + "</pre>"
+    text = _pre(_header("makes", data), lines)
     return text, _nav("makes", data["cohort"].watch_name, data["cohort"].flow.pages)
 
 
@@ -806,7 +887,7 @@ def market_age(data: dict) -> tuple[str, dict]:
     if age["undated"]:
         # Never folded into the buckets: our clock is not the market's.
         lines.append(f"{age['undated']} no date \u00b7 open a car")
-    text = _header("age", data) + "\n<pre>" + "\n".join(lines) + "</pre>"
+    text = _pre(_header("age", data), lines)
     return text, _nav("age", data["cohort"].watch_name, data["cohort"].flow.pages)
 
 
@@ -831,7 +912,7 @@ def market_value(data: dict) -> tuple[str, dict]:
         links.append(
             {"text": str(index), "url": pick.get("url") or "https://craigslist.org"}
         )
-    text = _header("value", data) + "\n<pre>" + "\n".join(lines) + "</pre>"
+    text = _pre(_header("value", data), lines)
     markup = _nav("value", data["cohort"].watch_name, data["cohort"].flow.pages)
     markup["inline_keyboard"].append(links[:8])
     return text, markup
@@ -888,8 +969,8 @@ def _car_nav(
                 "text": "\U0001f4ca Overview",
                 "callback_data": f"mk:{watch}:overview" if watch else "mk:overview",
             },
-            {"text": "\U0001f4e1 Watches", "callback_data": "wk:home"},
-            {"text": "\U0001f3e0 Home", "callback_data": "hm:home"},
+            _watches(),
+            _home(),
         ]
     )
     return {"inline_keyboard": rows}
@@ -922,7 +1003,7 @@ def car_list_card(data: dict) -> tuple[str, dict]:
         if car["year"]:
             bits.append(str(car["year"]))
         lines.append("   " + " \u00b7 ".join(bits))
-    text = head + "\n<pre>" + "\n".join(lines) + "</pre>"
+    text = _pre(head, lines)
     return text, _car_nav(cars, watch, cars["items"], flow)
 
 
@@ -977,7 +1058,7 @@ def car_card(detail: dict, watch: str | None = None) -> tuple[str, dict]:
     if prev and price and prev > price:
         head += f" \U0001f4c9 -${prev - price:,}"
     lines = [f"{label:<7}{html.escape(value)}" for label, value in _car_specs(detail, watch)]
-    text = head + "\n<pre>" + "\n".join(lines) + "</pre>"
+    text = _pre(head, lines)
     token = market.car_token(detail.get("band"), detail.get("page") or 0)
     back = f"{CAR_LIST}:{watch or NO_WATCH}:{token}"
     rows: list[list[dict]] = [
@@ -1058,5 +1139,5 @@ def market_watches_card(items: list[tuple[watches.Watch, dict]]) -> tuple[str, d
         )
     if not items:
         lines.append("No watches yet - paste a Craigslist search URL to create one.")
-    rows.append([{"text": "\U0001f3e0 Home", "callback_data": "hm:home"}])
+    rows.append([_home()])
     return "\n".join(lines), {"inline_keyboard": rows}
