@@ -13,6 +13,7 @@ import hashlib
 import random
 import time
 from dataclasses import dataclass
+from datetime import datetime
 
 import httpx
 from bs4 import BeautifulSoup
@@ -25,8 +26,11 @@ BROWSER_UA = (
 )
 PERMANENT_ERRORS = (404, 410)
 
-POLL_MINUTES = 10  # per-watch cadence (the owner's spec)
-JITTER_MINUTES = 2  # 10m ± 2m
+POLL_MINUTES = 15  # hot-window cadence, 07:00-21:00 local (the owner's spec)
+NIGHT_POLL_MINUTES = 60  # the other ten hours: nobody posts, nothing to catch
+HOT_START_HOUR = 7
+HOT_END_HOUR = 21
+JITTER_MINUTES = 2  # ± on either cadence, so watches never line up
 STAGGER_GAP_SECONDS = 120  # first-cycle offsets: one watch every 2 minutes
 MAX_DETAIL_FETCHES = 10  # detail pages per watch cycle (politeness cap)
 
@@ -212,11 +216,26 @@ async def enrich_one(
     )
 
 
-def next_wait_seconds(rng: random.Random) -> float:
-    """Per-watch cadence: 10m ± 2m jittered (480-720 seconds)."""
-    return rng.uniform(
-        (POLL_MINUTES - JITTER_MINUTES) * 60, (POLL_MINUTES + JITTER_MINUTES) * 60
-    )
+def poll_interval_minutes(hour: int) -> int:
+    """15 minutes from 07:00 to 20:59 local, 60 minutes for the other ten hours.
+
+    The posting clock is why: of the 434 cars on the live box, 80% were posted
+    between 09:00 and 21:00 Central and 02:00-05:00 is empty. Polling every 15
+    minutes in a window nobody posts to buys nothing - and alerts are held
+    overnight anyway ([quiet_hours] 23-07), so a car found at 03:00 is not
+    announced until the morning regardless of when it was found.
+    """
+    return POLL_MINUTES if HOT_START_HOUR <= hour < HOT_END_HOUR else NIGHT_POLL_MINUTES
+
+
+def next_wait_seconds(rng: random.Random, hour: int | None = None) -> float:
+    """One watch's next wait: the window's cadence, jittered by ±2 minutes.
+
+    `hour` defaults to the bot's local clock, which is what the polling loop
+    wants; tests pass it explicitly so they never depend on when they run.
+    """
+    base = poll_interval_minutes(datetime.now().hour if hour is None else hour)
+    return rng.uniform((base - JITTER_MINUTES) * 60, (base + JITTER_MINUTES) * 60)
 
 
 def stagger_offsets(n: int, rng: random.Random) -> list[float]:

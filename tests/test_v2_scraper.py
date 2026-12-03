@@ -1,6 +1,7 @@
 """US-007R M3: async scraper — retries, photos, guard caps, cadence math, canary."""
 
 import asyncio
+from datetime import datetime
 from pathlib import Path
 import random
 
@@ -141,10 +142,35 @@ def test_ensure_details_skips_fetch_failures():
     asyncio.run(run())
 
 
-def test_cadence_is_ten_plus_minus_two_minutes():
+def test_cadence_is_fifteen_minutes_in_the_hot_window():
     rng = random.Random(1)
-    waits = [scraper.next_wait_seconds(rng) for _ in range(200)]
-    assert all(480 <= w <= 720 for w in waits)
+    waits = [scraper.next_wait_seconds(rng, hour=11) for _ in range(200)]
+    assert all(780 <= w <= 1020 for w in waits)  # 15m ± 2m
+
+
+def test_cadence_is_an_hour_overnight():
+    rng = random.Random(1)
+    for hour in (21, 23, 2, 6):
+        waits = [scraper.next_wait_seconds(rng, hour=hour) for _ in range(50)]
+        assert all(3480 <= w <= 3720 for w in waits), hour  # 60m ± 2m
+    for hour in (7, 12, 20):
+        assert scraper.poll_interval_minutes(hour) == 15, hour
+    assert scraper.poll_interval_minutes(21) == 60  # the window ends at 21:00
+
+
+def test_cadence_follows_the_clock_when_no_hour_is_given():
+    """The loop calls it with no hour: whatever the window is now, that it gets."""
+    rng = random.Random(1)
+    wait = scraper.next_wait_seconds(rng)
+    expected = scraper.poll_interval_minutes(datetime.now().hour) * 60
+    assert abs(wait - expected) <= scraper.JITTER_MINUTES * 60
+
+
+def test_a_day_of_polling_costs_what_the_schedule_says():
+    per_watch = sum(
+        60 / scraper.poll_interval_minutes(hour) for hour in range(24)
+    )
+    assert 60 <= per_watch <= 70  # 14h at 15m + 10h at 60m ≈ 66/day, not 144
 
 
 def test_stagger_offsets_spread_the_watches():

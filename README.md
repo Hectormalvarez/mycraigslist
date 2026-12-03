@@ -56,9 +56,14 @@ search configuration lives in any file.
 
 ## Politeness (why this isn't abusive)
 
-Each watch fetches its list page on its own jittered ~10m ± 2m timer (staggered
-at creation, so five watches never burst together), plus at most 10 detail
-fetches per cycle — only for priced candidates inside the watch budget and above
+Each watch fetches its list page on its own jittered timer — **15m ± 2m between
+07:00 and 21:00 local, 60m ± 2m for the other ten hours** (staggered at
+creation, so five watches never burst together). The split follows the posting
+clock: 80% of the cars in the live store were posted 09:00–21:00 Central, and
+02:00–05:00 is empty — and alerts are held overnight anyway (`[quiet_hours]`
+23–07), so a car found at 03:00 is not announced until morning regardless.
+That is ~66 list requests per watch per day. Each cycle adds at most 10 detail
+fetches — only for priced candidates inside the watch budget and above
 `limits.min_price`. Requests back off on rate limits. Watches are capped at 5,
 and a watch that suddenly returns 0 results pages you a one-time canary.
 
