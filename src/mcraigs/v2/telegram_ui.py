@@ -97,7 +97,7 @@ class Bridge:
         # One message, always: a restart rewrites the card that is already
         # there instead of greeting the chat a second time.
         text, markup = self._home_view()
-        await self.live.show(text, markup)
+        await self.live.show(text, markup, view="home")
 
     def _register(self) -> None:
         self.app.add_handler(CommandHandler("home", self.cmd_home))
@@ -113,11 +113,16 @@ class Bridge:
         return chat is not None and str(chat.id) == self.settings.chat_id
 
     async def _reply(
-        self, context: ContextTypes.DEFAULT_TYPE, text: str, markup=None, parse_mode=None
+        self,
+        context: ContextTypes.DEFAULT_TYPE,
+        text: str,
+        markup=None,  # noqa: ANN001
+        parse_mode=None,  # noqa: ANN001
+        view: str | None = None,
     ) -> None:
         """Answer in the single live message - a command never adds a bubble."""
         if self.live.bot is not None:
-            await self.live.show(text, markup, parse_mode)
+            await self.live.show(text, markup, parse_mode, view=view)
             return
         await context.bot.send_message(
             chat_id=int(self.settings.chat_id),
@@ -147,7 +152,21 @@ class Bridge:
         if not self._is_owner(update):
             return
         text, markup = self._home_view()
-        await self._reply(context, text, markup)
+        await self._reply(context, text, markup, view="home")
+
+    async def refresh_dashboard(self) -> bool:
+        """Redraw the dashboard in place, after a poll has changed its numbers.
+
+        Only when home is what is on the glass: the card is a snapshot, and a
+        timestamp from an hour ago reads as a dead bot - but a poll must never
+        pull the owner out of a car page they are reading. Returns whether it
+        redrew.
+        """
+        if not self.live.showing("home"):
+            return False
+        text, markup = self._home_view()
+        await self.live.show(text, markup, view="home")
+        return True
 
     def _watches_view(self) -> tuple[str, dict]:
         """One row per watch, counted the same way /market counts its pool."""
@@ -167,37 +186,62 @@ class Bridge:
         different sides, so neither should be a dead end for the other.
         """
         text, markup = self._watches_view()
-        try:
-            await query.edit_message_text(text, reply_markup=markup)
-        except Exception:  # noqa: BLE001 - "message is not modified" is not an error
-            log.debug("watches edit skipped", exc_info=True)
-        await query.answer()
+        await self._render_plain(query, text, markup, view="watches")
 
-    async def _render_plain(self, query, text: str, markup: dict | None) -> None:
-        """Edit a plain-text card in place and answer the tap."""
-        try:
-            await query.edit_message_text(text, reply_markup=markup)
-        except Exception:  # noqa: BLE001 - "message is not modified" is not an error
-            log.debug("plain edit skipped", exc_info=True)
-        await query.answer()
+    async def _render(
+        self,
+        query,
+        text: str,
+        markup: dict | None = None,
+        parse_mode: str | None = None,
+        view: str | None = None,
+        ack: bool = True,
+    ) -> None:
+        """Draw a card into the one live message - every tap, one way.
+
+        Every handler used to call `query.edit_message_text` itself and swallow
+        its own errors, which meant a card Telegram refuses to edit (a photo
+        caption, a stale message, a parse error) answered a tap with *nothing*:
+        the screen stayed on the card that was tapped, looking ignored. Routing
+        every render through the live message fixes that at the source - a
+        failed edit replaces the card instead of doing nothing - and keeps the
+        bot's idea of "the message on screen" true, so the next alert or typed
+        answer lands in the card in front of the owner rather than in an older
+        one above it.
+        """
+        self.live.adopt(getattr(getattr(query, "message", None), "message_id", None))
+        await self.live.show(text, markup, parse_mode, view=view)
+        if ack:
+            try:
+                await query.answer()
+            except Exception:  # noqa: BLE001 - a tap answered twice is not fatal
+                log.debug("answer failed", exc_info=True)
+
+    async def _render_plain(self, query, text: str, markup: dict | None, view=None) -> None:
+        """A card with no markup in it."""
+        await self._render(query, text, markup, view=view)
 
     async def _home_callback(self, query, action: str) -> None:
         """`hm:home`, `hm:shortlist`, `hm:add` - the three ways off the dashboard."""
         if action == "shortlist":
-            await self._render_plain(query, *self._shortlist_view())
+            await self._render_plain(query, *self._shortlist_view(), view="shortlist")
             return
         if action == "add":
             # With a search already in place the bot can supply the city, zip
             # and radius, so picking a kind replaces pasting a category URL.
             if watches.list_watches(self.conn):
-                await self._render_plain(query, *cards.flow_picker_card())
+                await self._render_plain(query, *cards.flow_picker_card(), view="flow")
             else:
-                await self._render_plain(query, cards.usage_card(), cards.home_only())
+                await self._render_plain(
+                query, cards.usage_card(), cards.home_only(), view="usage"
+            )
             return
         if action == "paste":
-            await self._render_plain(query, cards.usage_card(), cards.home_only())
+            await self._render_plain(
+                query, cards.usage_card(), cards.home_only(), view="usage"
+            )
             return
-        await self._render_plain(query, *self._home_view())
+        await self._render_plain(query, *self._home_view(), view="home")
 
     async def _alert_callback(self, query, listing_id: str) -> None:
         """A tap on a digest row opens that car's own card, in place.
@@ -225,13 +269,13 @@ class Bridge:
         if not self._is_owner(update):
             return
         text, markup = self._watches_view()
-        await self._reply(context, text, markup)
+        await self._reply(context, text, markup, view="watches")
 
     async def cmd_shortlist(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not self._is_owner(update):
             return
         text, markup = self._shortlist_view()
-        await self._reply(context, text, markup)
+        await self._reply(context, text, markup, view="shortlist")
 
     async def cmd_market(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         """/market - one search's pool, or the chooser when several exist."""
@@ -278,17 +322,14 @@ class Bridge:
             return
         data = market.page_data(self.conn, page, watch=watch)
         text, markup = cards.market_card(page, data)
-        await self._edit_market(query, text, markup)
+        await self._edit_market(query, text, markup, view=f"mk:{watch}:{page}")
 
-    async def _render_market(self, query, text: str, markup: dict) -> None:
-        """Edit the market message in place, tolerating "not modified"."""
-        try:
-            await query.edit_message_text(text, reply_markup=markup, parse_mode="HTML")
-        except Exception:  # noqa: BLE001 - "message is not modified" is not an error
-            log.debug("market edit skipped", exc_info=True)
+    async def _render_market(self, query, text: str, markup: dict, view=None) -> None:
+        """A card whose tables live inside <pre>, so it renders as HTML."""
+        await self._render(query, text, markup, parse_mode="HTML", view=view, ack=False)
 
-    async def _edit_market(self, query, text: str, markup: dict) -> None:
-        await self._render_market(query, text, markup)
+    async def _edit_market(self, query, text: str, markup: dict, view=None) -> None:
+        await self._render_market(query, text, markup, view=view)
         await query.answer()
 
     async def _enrich_listing(self, listing_id: str) -> bool:
@@ -347,15 +388,17 @@ class Bridge:
         if detail is None:
             await query.answer("That listing is gone.")
             return
+        # Named, so a poll knows this screen is not the dashboard to redraw.
+        view = f"cc:{watch}:{listing_id}"
         if detail.get("posted_at") and detail.get("miles"):
             text, markup = cards.car_card(detail, scope)
-            await self._edit_market(query, text, markup)
+            await self._edit_market(query, text, markup, view=view)
             return
         await query.answer("Reading this car's page\u2026")
         if await self._enrich_listing(listing_id):
             detail = market.car_detail(self.conn, listing_id, watch=scope) or detail
         text, markup = cards.car_card(detail, scope)
-        await self._render_market(query, text, markup)
+        await self._render_market(query, text, markup, view=view)
 
     @staticmethod
     def _car_scope(watch: str | None) -> str | None:
@@ -372,15 +415,11 @@ class Bridge:
         band, index = market.parse_car_token(token)
         data = market.page_data(self.conn, "car", watch=scope, band=band, index=index)
         text, markup = cards.car_list_card(data)
-        await self._edit_market(query, text, markup)
+        await self._edit_market(query, text, markup, view=f"cr:{scope}")
 
     async def _show_market_chooser(self, query) -> None:
         text, markup = cards.market_watches_card(self._market_items())
-        try:
-            await query.edit_message_text(text, reply_markup=markup)
-        except Exception:  # noqa: BLE001 - "message is not modified" is not an error
-            log.debug("market chooser edit skipped", exc_info=True)
-        await query.answer()
+        await self._render_plain(query, text, markup, view="mk:choose")
 
     def _seed_template(self) -> str | None:
         """Where a new search looks: the newest watch's city, zip and radius."""
@@ -397,29 +436,31 @@ class Bridge:
             return
         await query.answer()
         self.pending_input = ("flow", flow.key)
-        await self._render_plain(query, *cards.keywords_prompt_card(flow))
+        await self._render_plain(query, *cards.keywords_prompt_card(flow), view="flow")
 
     async def _create_from_flow(self, context, key: str, text: str) -> None:
         """Build the search from a flow plus words, then show the usual card."""
         flow = flows.by_key(key)
         template = self._seed_template()
         if flow is None or template is None:
-            await self._reply(context, cards.usage_card(), cards.home_only())
+            await self._reply(context, cards.usage_card(), cards.home_only(), view="usage")
             return
         keywords = None if text.strip() in ("-", "") else urlseed.parse_query_input(text)
         if flow.keywords_required and not keywords:
             self.pending_input = ("flow", flow.key)
-            await self._reply(context, *cards.keywords_prompt_card(flow, reminder=True))
+            await self._reply(
+                context, *cards.keywords_prompt_card(flow, reminder=True), view="flow"
+            )
             return
         url = urlseed.build_search_url(template, flow.codes[0], keywords)
         existing = {w.name for w in watches.list_watches(self.conn)}
         seed = urlseed.find_seed(url, existing, any_noun=flow.noun)
         if seed is None:
-            await self._reply(context, cards.usage_card(), cards.home_only())
+            await self._reply(context, cards.usage_card(), cards.home_only(), view="usage")
             return
         self.pending_setup = seed
         card_text, markup = cards.setup_card(seed, seed.max_price, seed.max_miles)
-        await self._reply(context, card_text, markup)
+        await self._reply(context, card_text, markup, view="st")
 
     async def on_text(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         """Rename answers, URL pastes, and the usage fallback."""
@@ -451,11 +492,11 @@ class Bridge:
         existing = {w.name for w in watches.list_watches(self.conn)}
         seed = urlseed.find_seed(text, existing)
         if seed is None:
-            await self._reply(context, cards.usage_card(), cards.home_only())
+            await self._reply(context, cards.usage_card(), cards.home_only(), view="usage")
             return
         self.pending_setup = seed
         card_text, markup = cards.setup_card(seed, seed.max_price, seed.max_miles)
-        await self._reply(context, card_text, markup)
+        await self._reply(context, card_text, markup, view="st")
 
     async def on_callback(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not self._is_owner(update):
@@ -552,7 +593,7 @@ class Bridge:
         self.pending_setup = seed
         self.pending_input = None
         card_text, markup = cards.setup_card(seed, seed.max_price, seed.max_miles)
-        await self._reply(context, card_text, markup)
+        await self._reply(context, card_text, markup, view="st")
 
     async def _setup_callback(self, query, parts: list[str]) -> None:
         # st:{name}:{price}:{miles}:{verb}[:{value}]
@@ -576,17 +617,15 @@ class Bridge:
                 # The ask rides on the card itself: a typed answer needs no
                 # second bubble to explain what it is answering.
                 text, markup = cards.setup_card(seed, price, miles)
-                await query.edit_message_text(
-                    f"\u270f\ufe0f Send the {noun}.\n\n{text}", reply_markup=markup
+                await self._render_plain(
+                    query, f"\u270f\ufe0f Send the {noun}.\n\n{text}", markup, view="st"
                 )
-                await query.answer()
                 return
             value = cards._decode(raw_value)
             price = value if verb == "p" else price
             miles = value if verb == "m" else miles
             text, markup = cards.setup_card(seed, price, miles)
-            await query.edit_message_text(text, reply_markup=markup)
-            await query.answer()
+            await self._render_plain(query, text, markup, view="st")
             return
 
         if verb == "q":
@@ -595,10 +634,12 @@ class Bridge:
                 return
             self.pending_input = ("query", name)
             text, markup = cards.setup_card(seed, price, miles)
-            await query.edit_message_text(
+            await self._render_plain(
+                query,
                 "\u270f\ufe0f Send the keywords for this search - a make and model,"
                 f" like honda odyssey ex-l.\n\n{text}",
-                reply_markup=markup,
+                markup,
+                view="st",
             )
             await query.answer()
             return
@@ -617,8 +658,7 @@ class Bridge:
             )
             self.pending_setup = seed
             text, markup = cards.setup_card(seed, price, miles)
-            await query.edit_message_text(text, reply_markup=markup)
-            await query.answer()
+            await self._render_plain(query, text, markup, view="st")
             return
 
         if verb == "a":
@@ -629,11 +669,12 @@ class Bridge:
             if raw_value == "c":
                 self.pending_input = ("area", name)
                 text, markup = cards.setup_card(seed, price, miles)
-                await query.edit_message_text(
+                await self._render_plain(
+                    query,
                     f"\u270f\ufe0f Send a 5-digit zip or a radius, like 40 mi.\n\n{text}",
-                    reply_markup=markup,
+                    markup,
+                    view="st",
                 )
-                await query.answer()
                 return
             radius = int(raw_value)
             seed = dataclasses.replace(
@@ -643,18 +684,19 @@ class Bridge:
             )
             self.pending_setup = seed
             text, markup = cards.setup_card(seed, price, miles)
-            await query.edit_message_text(text, reply_markup=markup)
-            await query.answer()
+            await self._render_plain(query, text, markup, view="st")
             return
 
         if verb == "rn":
             self.pending_rename_of = name
             text, markup = self._watches_view()
-            await query.edit_message_text(
-                f"\u270f\ufe0f Send the new name (lowercase letters, digits, dashes).\n\n{text}",
-                reply_markup=markup,
+            await self._render_plain(
+                query,
+                "\u270f\ufe0f Send the new name (lowercase letters, digits, dashes)."
+                f"\n\n{text}",
+                markup,
+                view="watches",
             )
-            await query.answer()
             return
 
         if verb == "go":
@@ -677,9 +719,10 @@ class Bridge:
                 text = f"\u270f\ufe0f Limits updated for {name} - \u2264${price:,} \u00b7 {miles_txt}."
             # Saving must not be a dead end: both surfaces are one tap away,
             # whether the card came from /watches or from a pasted URL.
-            await query.edit_message_text(
+            await self._render_plain(
+                query,
                 text,
-                reply_markup={
+                {
                     "inline_keyboard": [
                         [
                             {"text": "\U0001f4e1 Watches", "callback_data": "wk:home"},
@@ -720,12 +763,10 @@ class Bridge:
             )
             self.pending_setup = seed  # the preset taps validate against this
             text, markup = cards.setup_card(seed, watch.max_price, watch.max_miles)
-            await query.edit_message_text(text, reply_markup=markup)
-            await query.answer()
+            await self._render_plain(query, text, markup, view="st")
             return
         text, markup = self._watches_view()
-        await query.edit_message_text(text, reply_markup=markup)
-        await query.answer()
+        await self._render_plain(query, text, markup, view="watches")
 
     async def _triage_callback(self, query, listing_id: str, action: str) -> None:
         status = {

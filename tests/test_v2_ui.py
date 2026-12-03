@@ -1,11 +1,14 @@
 """US-007R M4: urlseed parsing, settings, cards, PTB wiring smoke test."""
 
 import asyncio
+import types
 import dataclasses
 import gzip
 from pathlib import Path
 
 import pytest
+
+from telegram.error import BadRequest
 
 from mcraigs.v2 import cards, flows, market, scraper, store, urlseed, watches
 from mcraigs.v2 import settings as settings_mod
@@ -135,7 +138,7 @@ def test_the_setup_card_shows_and_marks_the_listed_by_choice():
 def test_listed_by_taps_rewrite_the_url_and_the_next_poll_uses_it(tmp_path):
     s = settings_mod.load_settings(write_settings(tmp_path, MINIMAL))
     conn = store.connect(tmp_path / "cars.db")
-    bridge = Bridge(s, conn)
+    bridge = _bridge(s, conn)
     base = "https://austin.craigslist.org/search/cta?query=honda+odyssey&postal=78759"
     seed = urlseed.find_seed(base, set())
     bridge.pending_setup = dataclasses.replace(seed, suggested_name="odyssey")
@@ -459,7 +462,7 @@ def test_market_target_routes_legacy_scoped_and_home_callbacks():
 def test_market_scope_needs_exactly_one_watch(tmp_path):
     s = settings_mod.load_settings(write_settings(tmp_path, MINIMAL))
     conn = store.connect(tmp_path / "cars.db")
-    bridge = Bridge(s, conn)
+    bridge = _bridge(s, conn)
     assert bridge._market_scope() is None  # no watches: fall back to the pool
     watches.upsert_watch(conn, "civic", "https://x.test/c", 12000, 140000)
     assert bridge._market_scope() == "civic"
@@ -485,7 +488,7 @@ def test_watches_view_uses_the_same_stats_as_the_market(tmp_path):
     )
     conn.commit()
 
-    bridge = Bridge(s, conn)
+    bridge = _bridge(s, conn)
     text, markup = bridge._watches_view()
     assert "1 seen" in text and "1 in budget" in text and "1 active" in text
     assert markup["inline_keyboard"][0][0]["callback_data"] == "mk:civic:overview"
@@ -495,7 +498,7 @@ def test_watches_view_uses_the_same_stats_as_the_market(tmp_path):
 def test_bridge_wires_offline(tmp_path):
     s = settings_mod.load_settings(write_settings(tmp_path, MINIMAL))
     conn = store.connect(tmp_path / "cars.db")
-    bridge = Bridge(s, conn)
+    bridge = _bridge(s, conn)
     handlers = bridge.app.handlers[0]
     assert len(handlers) >= 5  # watches/start, shortlist, text, callbacks
 
@@ -560,14 +563,99 @@ def test_watch_history_follows_a_rename_and_survives_a_drop(tmp_path):
     assert len(store.watch_versions(conn, "hatch")) == 2  # dropped, not erased
 
 
-class _Query:
-    """The slice of telegram.CallbackQuery the bridge actually touches."""
+RENDERED: dict[int, dict] = {}  # message_id -> the card last drawn there
+
+
+class _Bot:
+    """Enough of telegram.Bot that the live message renders for real.
+
+    The bridge draws through one message and nothing else, so a fake that only
+    implemented `query.edit_message_text` would test a path production does not
+    have. This one answers the way Telegram does, including refusing to put text
+    into a photo message - the failure that used to swallow a tap.
+    """
 
     def __init__(self):
-        self.text, self.markup, self.answers = None, None, []
+        self.sent: list[dict] = []
+        self.edits: list[dict] = []
+        self.photos: list[dict] = []
+        self.deleted: list[int] = []
+        self.photo_ids: set[int] = set()
+        self._next = 500
+
+    def _id(self) -> int:
+        self._next += 1
+        return self._next
+
+    async def send_message(self, **kwargs):
+        self.sent.append(kwargs)
+        message_id = self._id()
+        RENDERED[message_id] = {
+            "text": kwargs["text"],
+            "markup": kwargs.get("reply_markup"),
+        }
+        return types.SimpleNamespace(message_id=message_id)
+
+    async def edit_message_text(self, **kwargs):
+        message_id, text = kwargs["message_id"], kwargs["text"]
+        if message_id in self.photo_ids:
+            raise BadRequest("There is no text in the message to edit")
+        self.edits.append(
+            {
+                "message_id": message_id,
+                "text": text,
+                "parse_mode": kwargs.get("parse_mode"),
+            }
+        )
+        RENDERED[message_id] = {"text": text, "markup": kwargs.get("reply_markup")}
+        return types.SimpleNamespace(message_id=message_id)
+
+    async def send_photo(self, **kwargs):
+        self.photos.append(kwargs)
+        message_id = self._id()
+        self.photo_ids.add(message_id)
+        RENDERED[message_id] = {
+            "text": kwargs.get("caption"),
+            "markup": kwargs.get("reply_markup"),
+        }
+        return types.SimpleNamespace(message_id=message_id)
+
+    async def delete_message(self, **kwargs):
+        message_id = kwargs["message_id"]
+        self.deleted.append(message_id)
+        self.photo_ids.discard(message_id)
+
+
+def _bridge(s, conn):
+    """A bridge whose live message can actually render."""
+    RENDERED.clear()
+    bridge = Bridge(s, conn)
+    bridge.live.bot = _Bot()
+    return bridge
+
+
+class _Query:
+    """The slice of telegram.CallbackQuery the bridge actually touches.
+
+    `text` and `markup` read what the *bot* last drew into this message: the
+    bridge renders through the one live message, so that is the only honest
+    answer to "what is on screen".
+    """
+
+    def __init__(self, message_id: int = 500):
+        self.message = types.SimpleNamespace(message_id=message_id)
+        self.answers: list = []
+
+    @property
+    def text(self):
+        return RENDERED.get(self.message.message_id, {}).get("text")
+
+    @property
+    def markup(self):
+        return RENDERED.get(self.message.message_id, {}).get("markup")
 
     async def edit_message_text(self, text, reply_markup=None, parse_mode=None):
-        self.text, self.markup = text, reply_markup
+        RENDERED[self.message.message_id] = {"text": text, "markup": reply_markup}
 
     async def answer(self, *args, **kwargs):
         self.answers.append(args[0] if args else "")
@@ -596,7 +684,7 @@ def test_car_callbacks_render_the_list_then_the_car(tmp_path):
     watches.upsert_watch(conn, "civic", "https://x.test/s?cat=cta&query=civic", 12000, 140000)
     _seed_hit(conn, "c1", "2012 Honda Civic LX", 5000, 100000, 2012, "civic",
               posted_at=store.utcnow_iso())
-    bridge = Bridge(s, conn)
+    bridge = _bridge(s, conn)
 
     listing = _Query()
     asyncio.run(bridge._cars_callback(listing, "civic", "b2"))
@@ -609,9 +697,10 @@ def test_car_callbacks_render_the_list_then_the_car(tmp_path):
     assert car.markup["inline_keyboard"][-1][0]["callback_data"] == "cr:civic:b2p0"
 
     gone = _Query()
+    drawn = len(bridge.live.bot.edits)
     asyncio.run(bridge._car_callback(gone, "civic", "does-not-exist"))
     assert gone.answers and "gone" in gone.answers[0]
-    assert gone.markup is None  # a vanished listing renders nothing
+    assert len(bridge.live.bot.edits) == drawn  # a vanished listing draws nothing
 
     unscoped = _Query()
     asyncio.run(bridge._cars_callback(unscoped, cards.NO_WATCH, None))
@@ -631,7 +720,7 @@ def _bridge_with_a_bare_car(tmp_path):
         conn, "civic", "https://x.test/s?cat=cta&query=civic", 12000, 140000
     )
     _seed_hit(conn, "c1", "2012 Honda Civic LX", 5000, None, None, "civic")
-    return Bridge(s, conn), conn
+    return _bridge(s, conn), conn
 
 
 def test_opening_a_bare_car_reads_its_page_once(tmp_path, monkeypatch):
@@ -698,7 +787,7 @@ def test_a_failed_read_still_renders_the_car(tmp_path, monkeypatch):
 def test_saving_limits_leaves_both_surfaces_one_tap_away(tmp_path):
     s = settings_mod.load_settings(write_settings(tmp_path, MINIMAL))
     conn = store.connect(tmp_path / "cars.db")
-    bridge = Bridge(s, conn)
+    bridge = _bridge(s, conn)
     seed = urlseed.find_seed(
         "https://austin.craigslist.org/search/cta?query=honda+odyssey", set()
     )
@@ -719,7 +808,7 @@ def test_the_dashboard_opens_from_inside_the_market(tmp_path):
     watches.upsert_watch(conn, "odyssey", "https://x.test/s?query=honda+odyssey", 8000, 140000)
     _seed_hit(conn, "c1", "2015 Honda Odyssey", 6000, 100000, 2015, "odyssey",
               posted_at=store.utcnow_iso())
-    bridge = Bridge(s, conn)
+    bridge = _bridge(s, conn)
 
     dashboard = _Query()
     asyncio.run(bridge._watches_callback(dashboard))
@@ -751,14 +840,6 @@ def test_two_taps_in_the_same_breath_do_not_burst_requests(tmp_path, monkeypatch
 
 
 # ---- flows: creating a watch without knowing a category code --------------
-
-
-class _Bot:
-    def __init__(self):
-        self.sent = []
-
-    async def send_message(self, **kwargs):
-        self.sent.append(kwargs)
 
 
 class _Context:
@@ -827,7 +908,7 @@ def test_creating_a_furniture_watch_needs_no_category_code(tmp_path):
         8000,
         160000,
     )
-    bridge = Bridge(s, conn)
+    bridge = _bridge(s, conn)
     context = _Context()
 
     asyncio.run(bridge._create_from_flow(context, "furniture", "walnut credenza"))
@@ -837,20 +918,20 @@ def test_creating_a_furniture_watch_needs_no_category_code(tmp_path):
     assert "postal=78759" in seed.url and "radius=50" in seed.url
     assert seed.query == "walnut credenza"
     assert seed.suggested_name.startswith("walnut")
-    assert context.bot.sent, "the setup card was never rendered"
-    assert flows.FURNITURE.label in context.bot.sent[-1]["text"]
+    assert bridge.live.bot.sent, "the setup card was never rendered"
+    assert flows.FURNITURE.label in bridge.live.bot.sent[-1]["text"]
 
 
 def test_the_general_flow_will_not_start_without_keywords(tmp_path):
     s = settings_mod.load_settings(write_settings(tmp_path, MINIMAL))
     conn = store.connect(tmp_path / "cars.db")
     watches.upsert_watch(conn, "odyssey", "https://x.test/s?cat=cta", 8000, 160000)
-    bridge = Bridge(s, conn)
+    bridge = _bridge(s, conn)
     context = _Context()
 
     asyncio.run(bridge._create_from_flow(context, "anything", "-"))
     assert bridge.pending_setup is None
-    assert "needs words" in context.bot.sent[-1]["text"]
+    assert "needs words" in bridge.live.bot.sent[-1]["text"]
     assert bridge.pending_input == ("flow", "anything")  # still waiting for words
 
 
@@ -861,7 +942,7 @@ def test_the_dashboard_explains_slower_polls_when_searches_pile_up(tmp_path):
         watches.upsert_watch(
             conn, f"s{i}", f"https://x.test/s?cat=cta&query=q{i}", 8000, 150000
         )
-    bridge = Bridge(s, conn)
+    bridge = _bridge(s, conn)
     items = bridge._market_items()
 
     text, _ = cards.watches_card(items, next_poll_minutes=45)
@@ -879,7 +960,7 @@ def test_a_couple_of_searches_are_not_warned_about(tmp_path):
         watches.upsert_watch(
             conn, f"s{i}", f"https://x.test/s?cat=cta&query=q{i}", 8000, 150000
         )
-    items = Bridge(s, conn)._market_items()
+    items = _bridge(s, conn)._market_items()
     text, _ = cards.watches_card(items, next_poll_minutes=15)
     assert "one request budget" not in text
     home_text, _ = cards.home_card(items, {})

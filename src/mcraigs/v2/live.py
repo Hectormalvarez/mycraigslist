@@ -20,6 +20,7 @@ from mcraigs.v2 import store
 log = logging.getLogger(__name__)
 
 ANCHOR_KEY = "ui:message"
+VIEW_KEY = "ui:view"  # which screen the live message is holding
 NOT_MODIFIED = "not modified"  # Telegram's way of saying "already like that"
 
 
@@ -34,6 +35,7 @@ class LiveMessage:
         self.conn = conn
         self.key = key
         self.message_id: int | None = self._load()
+        self.view: str | None = self._load_view()
 
     # ---- the anchor -----------------------------------------------------
 
@@ -50,6 +52,25 @@ class LiveMessage:
                 self.conn, self.key, "" if message_id is None else str(message_id)
             )
 
+    def _load_view(self) -> str | None:
+        if self.conn is None:
+            return None
+        return store.get_meta(self.conn, VIEW_KEY) or None
+
+    def _remember_view(self, view: str | None) -> None:
+        """Which screen is on the glass, so a background redraw can leave it be.
+
+        A poll must be able to refresh the dashboard, and must never yank the
+        owner out of a car page while they are reading one.
+        """
+        self.view = view
+        if self.conn is not None:
+            store.set_meta(self.conn, VIEW_KEY, view or "")
+
+    def showing(self, view: str) -> bool:
+        """True when the live message is holding that screen."""
+        return self.view == view
+
     def adopt(self, message_id: int | None) -> None:
         """A tap on any bot message makes *that* message the live one.
 
@@ -62,14 +83,26 @@ class LiveMessage:
     # ---- rendering ------------------------------------------------------
 
     async def show(
-        self, text: str, markup=None, parse_mode=None, photo_url=None  # noqa: ANN001
+        self,
+        text: str,
+        markup=None,  # noqa: ANN001
+        parse_mode=None,  # noqa: ANN001
+        photo_url=None,  # noqa: ANN001
+        view: str | None = None,
     ) -> None:
-        """Render a card into the live message, replacing it when it is gone."""
+        """Render a card into the live message, replacing it when it is gone.
+
+        `view` names the screen, so the bot knows what is on the glass: a poll
+        may redraw the dashboard, and must never redraw over a car page.
+        """
         if photo_url and await self._show_photo(text, markup, photo_url):
+            self._remember_view(view)
             return
         if self.message_id is not None and await self._edit(text, markup, parse_mode):
+            self._remember_view(view)
             return
         await self._send(text, markup, parse_mode)
+        self._remember_view(view)
 
     async def _edit(self, text, markup, parse_mode) -> bool:  # noqa: ANN001
         try:

@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 from telegram.error import BadRequest
 
 from mcraigs.v2 import cards, live, market, store, urlseed, watches
+from mcraigs.v2.manager import WatchManager
 from mcraigs.v2 import settings as settings_mod
 from mcraigs.v2.telegram_ui import Bridge
 
@@ -30,6 +31,7 @@ class Bot:
         self.deleted: list[int] = []
         self.fail_edit = fail_edit
         self.fail_photo = fail_photo
+        self.photo_ids: set[int] = set()  # Telegram: no text in these
         self._next = 100
 
     def _id(self) -> int:
@@ -38,33 +40,65 @@ class Bot:
 
     async def send_message(self, **kwargs):
         self.sent.append(kwargs)
-        return Message(self._id())
+        message_id = self._id()
+        RENDERED[message_id] = {
+            "text": kwargs["text"],
+            "markup": kwargs.get("reply_markup"),
+        }
+        return Message(message_id)
 
     async def edit_message_text(self, **kwargs):
         if self.fail_edit is not None:
             raise self.fail_edit
+        if kwargs["message_id"] in self.photo_ids:
+            raise BadRequest("There is no text in the message to edit")
         self.edits.append(kwargs)
+        RENDERED[kwargs["message_id"]] = {
+            "text": kwargs["text"],
+            "markup": kwargs.get("reply_markup"),
+        }
         return Message(kwargs["message_id"])
 
     async def send_photo(self, **kwargs):
         if self.fail_photo:
             raise RuntimeError("telegram cannot fetch the image")
         self.photos.append(kwargs)
-        return Message(self._id())
+        message_id = self._id()
+        self.photo_ids.add(message_id)
+        RENDERED[message_id] = {
+            "text": kwargs.get("caption"),
+            "markup": kwargs.get("reply_markup"),
+        }
+        return Message(message_id)
 
     async def delete_message(self, **kwargs):
         self.deleted.append(kwargs["message_id"])
+        self.photo_ids.discard(kwargs["message_id"])
 
 
 class Query:
-    """The slice of telegram.CallbackQuery the bridge touches."""
+    """The slice of telegram.CallbackQuery the bridge touches.
+
+    `text` and `markup` read what the *bot* last drew into this message, not a
+    copy the fake keeps: the bridge renders through the one live message, so the
+    only honest source for "what is on screen" is what Telegram was told.
+    """
 
     def __init__(self, message_id: int = 500, text: str = "") -> None:
-        self.text, self.markup, self.answers = text, None, []
+        self._text, self.answers = text, []
         self.message = Message(message_id)
 
+    @property
+    def text(self):
+        return RENDERED.get(self.message.message_id, {}).get("text", self._text)
+
+    @property
+    def markup(self):
+        return RENDERED.get(self.message.message_id, {}).get("markup")
+
     async def edit_message_text(self, text, reply_markup=None, parse_mode=None):
-        self.text, self.markup = text, reply_markup
+        self._text = text
+        RENDERED[self.message.message_id] = {"text": text, "markup": reply_markup}
 
     async def answer(self, *args, **kwargs):
         self.answers.append(args[0] if args else "")
@@ -101,11 +135,24 @@ def seed_listing(conn, listing_id="c1", title="2012 Honda Civic", price=6000) ->
     conn.commit()
 
 
-def make_bridge(tmp_path):
+RENDERED: dict[int, dict] = {}  # message_id -> the card last drawn there
+
+
+async def _never_fetch(*args, **kwargs):
+    raise AssertionError("a poll must not run in these tests")
+
+
+def _write_settings(tmp_path):
     path = tmp_path / "settings.toml"
-    path.write_text(MINIMAL)
-    settings = settings_mod.load_settings(path)
+    if not path.exists():
+        path.write_text(MINIMAL)
+    return path
+
+
+def make_bridge(tmp_path):
+    settings = settings_mod.load_settings(_write_settings(tmp_path))
     conn = store.connect(tmp_path / "cars.db")
+    RENDERED.clear()  # each test starts with an empty chat
     bridge = Bridge(settings, conn)
     bot = Bot()
     bridge.live.bot = bot  # _post_init does this when the app starts
@@ -308,8 +355,8 @@ def test_every_dashboard_says_when_it_was_read(tmp_path, monkeypatch):
             bridge._market_items(), market.home_stats(conn), moment
         )
         listing, _ = cards.watches_card(bridge._market_items(), updated_at=moment)
-        assert "as of 2026-12-02 23:08 CST" in home
-        assert "as of 2026-12-02 23:08 CST" in listing
+        assert "as of 2026-12-02 23:08:00 CST" in home
+        assert "as of 2026-12-02 23:08:00 CST" in listing
 
         # Market pages carry the same clock, on the counts line.
         page, _ = cards.market_card(
@@ -320,7 +367,7 @@ def test_every_dashboard_says_when_it_was_read(tmp_path, monkeypatch):
         # A UTC moment renders in Central too - and daylight time says CDT.
         assert cards._stamp(moment).endswith("CST")
         summer = datetime(2026, 7, 2, 23, 8, tzinfo=timezone.utc)
-        assert cards._stamp(summer) == "as of 2026-07-02 18:08 CDT"
+        assert cards._stamp(summer) == "as of 2026-07-02 18:08:00 CDT"
     finally:
         monkeypatch.undo()
         time.tzset()
@@ -409,3 +456,133 @@ def test_a_burst_of_alerts_renders_one_digest_card():
     assert [row[0]["callback_data"] for row in rows[:-1]] == ["al:c1", "al:c2"]
     assert rows[-1][0]["callback_data"] == "hm:home"
     assert all(len(b["callback_data"]) <= 64 for row in rows for b in row)
+
+
+# ---- one render path: a tap always lands somewhere ------------------------
+
+
+def test_a_tap_on_a_photo_card_still_redraws(tmp_path):
+    """Telegram refuses to put text into a photo message.
+
+    `query.edit_message_text` raised, every handler swallowed it, and the tap
+    did nothing at all - the screen stayed on the card that was tapped.
+    """
+    bridge, conn, _ = make_bridge(tmp_path)
+    seed_listing(conn)
+    bot = bridge.live.bot
+
+    async def run():
+        # an alert with a photo becomes the one card on screen
+        await bridge.live.show("a car \u2014 $6,000", {}, photo_url="http://x/p.jpg")
+        photo_id = bridge.live.message_id
+        assert photo_id in bot.photo_ids
+
+        query = Query(message_id=photo_id)
+        await bridge._home_callback(query, "home")
+        assert bridge.live.message_id != photo_id  # replaced, not ignored
+        assert bridge.live.showing("home")
+        # the card now lives in a *new* message: a photo cannot grow text
+        assert "\U0001f3e0" in RENDERED[bridge.live.message_id]["text"]
+        assert photo_id in bot.deleted  # the un-editable card is gone
+
+    asyncio.run(run())
+
+
+def test_every_tap_renders_through_the_one_live_message(tmp_path):
+    """No handler edits a message behind the bot's back."""
+    bridge, conn, _ = make_bridge(tmp_path)
+    watches.upsert_watch(conn, "civic", "https://x.test/s?cat=cta&query=civic", 8000, 140000)
+    seed_listing(conn)
+    bot = bridge.live.bot
+
+    async def run():
+        home = Query()
+        await bridge._home_callback(home, "home")
+        drawn = bridge.live.message_id
+
+        # every screen changes the same message, and the bot knows which one
+        for handler, expected in (
+            (lambda q: bridge._watches_callback(q), "watches"),
+            (lambda q: bridge._home_callback(q, "shortlist"), "shortlist"),
+            (lambda q: bridge._home_callback(q, "add"), "flow"),
+        ):
+            query = Query(message_id=drawn)
+            await handler(query)
+            assert bridge.live.message_id == drawn, expected
+            assert bridge.live.showing(expected), expected
+        assert len({edit["message_id"] for edit in bot.edits}) == 1
+
+    asyncio.run(run())
+
+
+def test_refreshing_home_after_a_poll_moves_the_clock(tmp_path):
+    bridge, conn, _ = make_bridge(tmp_path)
+    seed_listing(conn)
+    bot = bridge.live.bot
+
+    async def run():
+        await bridge.live.show("stale card", {}, view="home")
+        assert await bridge.refresh_dashboard() is True
+        assert "\U0001f3e0" in bot.edits[-1]["text"]
+        assert "as of " in bot.edits[-1]["text"]
+
+    asyncio.run(run())
+
+
+def test_a_poll_never_redraws_over_a_car_page(tmp_path):
+    """The dashboard refreshes itself; the car someone is reading stays put."""
+    bridge, conn, _ = make_bridge(tmp_path)
+    seed_listing(conn)
+    bot = bridge.live.bot
+
+    async def run():
+        await bridge.live.show("a car page", {}, view="cc:civic:c1")
+        drawn = len(bot.edits)
+        assert await bridge.refresh_dashboard() is False
+        assert len(bot.edits) == drawn  # nothing was redrawn
+
+    asyncio.run(run())
+
+
+def test_the_view_survives_a_restart(tmp_path):
+    bridge, conn, _ = make_bridge(tmp_path)
+
+    async def run():
+        await bridge.live.show("home", {}, view="home")
+        restarted = live.LiveMessage(bridge.live.bot, 42, conn)
+        assert restarted.showing("home")
+        assert restarted.message_id == bridge.live.message_id
+
+    asyncio.run(run())
+
+
+def test_a_poll_that_lands_asks_the_ui_to_redraw(tmp_path):
+    """The hook the manager calls after each cycle."""
+    calls = []
+
+    async def on_cycle():
+        calls.append(1)
+
+    conn = store.connect(tmp_path / "cars.db")
+    settings = settings_mod.load_settings(_write_settings(tmp_path))
+    manager = WatchManager(
+        settings, conn, lambda *a, **k: None, fetch_fn=_never_fetch, on_cycle=on_cycle
+    )
+
+    async def run():
+        await manager._after_cycle()
+
+    asyncio.run(run())
+    assert calls == [1]
+
+
+def test_a_failing_redraw_never_stops_polling(tmp_path):
+    async def on_cycle():
+        raise RuntimeError("telegram is down")
+
+    conn = store.connect(tmp_path / "cars.db")
+    settings = settings_mod.load_settings(_write_settings(tmp_path))
+    manager = WatchManager(
+        settings, conn, lambda *a, **k: None, fetch_fn=_never_fetch, on_cycle=on_cycle
+    )
+    asyncio.run(manager._after_cycle())  # must not raise
