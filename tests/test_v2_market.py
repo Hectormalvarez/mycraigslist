@@ -344,13 +344,30 @@ def test_make_profile_merges_chevy_into_chevrolet(conn):
     assert chevy["n"] == 2
 
 
-def test_age_profile_uses_posted_date_then_first_seen(conn):
+def test_age_profile_counts_only_seller_posted_dates(conn):
     add(conn, "a1", "2012 Honda Civic", 6000, year=2012, posted_at=ts(24 * 3))
-    add(conn, "a2", "2012 Honda Civic EX", 6200, year=2012)  # falls back to first_seen
+    add(conn, "a2", "2012 Honda Civic EX", 6200, year=2012)  # no posted date
     age = market.age_profile(market.load_cohort(conn, max_price=12000, now=NOW).rows, NOW)
-    assert age["n"] == 2 and age["coverage"] == 2
-    assert age["posted"] == 1
-    assert dict(age["buckets"])["0-7d"] == 2
+    assert age["n"] == 2 and age["dated"] == 1 and age["undated"] == 1
+    assert dict(age["buckets"])["0-7d"] == 1  # only the dated car is bucketed
+    assert age["median_days"] == 3
+
+
+def test_first_seen_never_inflates_the_age_histogram(conn):
+    for index in range(5):
+        # distinct prices: identical title+price is one car by the dedupe rule
+        add(conn, f"n{index}", "2012 Honda Civic", 6000 + index, year=2012)  # seen today
+    add(conn, "old", "2011 Honda Civic", 5900, year=2011, posted_at=ts(24 * 25))
+    age = market.age_profile(market.load_cohort(conn, max_price=12000, now=NOW).rows, NOW)
+    buckets = dict(age["buckets"])
+    assert buckets["0-7d"] == 0  # five cars seen today do not become five new listings
+    assert buckets["22-30d"] == 1
+    assert age["undated"] == 5 and age["dated"] == 1
+
+    text, _ = cards.market_card(
+        "age", market.page_data(conn, "age", now=NOW, watch=None)
+    )
+    assert "posted 1/6" in text and "5 no date" in text
 
 
 # ---- standouts -----------------------------------------------------------

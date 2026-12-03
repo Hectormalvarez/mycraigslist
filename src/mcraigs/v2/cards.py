@@ -443,17 +443,18 @@ def market_age(data: dict) -> tuple[str, dict]:
     age = data["age"]
     top = max((count for _, count in age["buckets"]), default=0)
     lines = [
-        f"{label:<6}{_bar(count, top)}{count:>4}" for label, count in age["buckets"]
+        f"{label:<7}{_bar(count, top)}{count:>4}" for label, count in age["buckets"]
     ]
     lines.append("")
-    if age["median_days"] is not None:
-        lines.append(f"median {age['median_days']}d \u00b7 p90 {age['p90_days']}d")
+    if age["median_days"] is None:
+        lines.append("no posted dates yet")
     else:
-        lines.append("no dates yet")
-    lines.append(f">21 days: {age['older_than_21']}")
-    lines.append(f"dated {age['coverage']}/{age['n']}")
-    if age["posted"] < age["coverage"]:
-        lines.append("first-seen fills gaps")
+        lines.append(f"median {age['median_days']}d \u00b7 p90 {age['p90_days']}d")
+        lines.append(f">21 days: {age['older_than_21']}")
+    lines.append(f"posted {age['dated']}/{age['n']}")
+    if age["undated"]:
+        # Never folded into the buckets: our clock is not the market's.
+        lines.append(f"{age['undated']} no date \u00b7 open a car")
     text = _header("age", data) + "\n<pre>" + "\n".join(lines) + "</pre>"
     return text, _nav("age", data["cohort"].watch_name)
 

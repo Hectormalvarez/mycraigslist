@@ -479,32 +479,49 @@ def make_profile(rows: list[dict], top: int = 10) -> dict:
     return {"items": items[:top], "makes": len(items), "rows": len(rows)}
 
 
+AGE_BUCKETS = (
+    (0, 7, "0-7d"),
+    (8, 14, "8-14d"),
+    (15, 21, "15-21d"),
+    (22, 30, "22-30d"),
+    (31, 10**6, "31d+"),
+)
+
+
 def age_profile(rows: list[dict], now: datetime | None = None) -> dict:
-    """How long cars sit: posted date first, first_seen as the honest fallback."""
+    """How long cars sit, measured by the seller's posted date alone.
+
+    `first_seen` is when *we* first saw a car, so a pool collected over two days
+    reports every car as 0-2 days old however long it has actually been listed -
+    the histogram then measures the watcher's uptime, not the market (on the
+    live box: 109 of 180 in-budget cars were first seen today, and every one
+    landed in the 0-7d bar). Ages come from `posted_at` only, and the rows
+    without one are counted separately so the page states what it left out.
+    """
     now = now or datetime.now(timezone.utc)
-    buckets = [(0, 7, "0-7d"), (8, 14, "8-14d"), (15, 21, "15-21d"),
-               (22, 30, "22-30d"), (31, 10**6, "31d+")]
-    counts = {label: 0 for _, _, label in buckets}
     ages: list[int] = []
+    undated = 0
     for row in rows:
-        hours = hours_since(row["posted_at"] or row["first_seen"], now)
+        hours = hours_since(row["posted_at"], now)
         if hours is None:
+            undated += 1
             continue
-        days = max(0, int(hours // 24))
-        ages.append(days)
-        for low, high, label in buckets:
+        ages.append(max(0, int(hours // 24)))
+    counts = {label: 0 for _, _, label in AGE_BUCKETS}
+    for days in ages:
+        for low, high, label in AGE_BUCKETS:
             if low <= days <= high:
                 counts[label] += 1
                 break
     ages.sort()
     return {
         "n": len(rows),
-        "coverage": len(ages),
-        "posted": sum(1 for row in rows if row["posted_at"]),
+        "dated": len(ages),
+        "undated": undated,
         "median_days": int(statistics.median(ages)) if ages else None,
         "p90_days": _pct(ages, 0.9),
         "older_than_21": sum(1 for days in ages if days > 21),
-        "buckets": [(label, counts[label]) for _, _, label in buckets],
+        "buckets": [(label, counts[label]) for _, _, label in AGE_BUCKETS],
     }
 
 
