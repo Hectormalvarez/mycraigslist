@@ -137,8 +137,11 @@ def find_seed(text: str, existing_names: set[str]) -> Seed | None:
 
     query = (params.get("query") or "").strip().replace("+", " ")
     if not query:
-        words = [w for w in parsed.path.split("/") if w and w != "search"]
-        query = words[-1].replace("-", " ") if words else "any car"
+        # Craigslist's path is /search/<city>/<area>: a place, never keywords.
+        # A watch with no `query` param browses the whole category, and naming it
+        # "austin tx" would put a location where its keywords belong - which then
+        # reads as an editable keyword string in the setup card.
+        query = "any car"
 
     base = slugify(query)
     name = base

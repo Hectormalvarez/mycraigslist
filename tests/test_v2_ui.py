@@ -113,6 +113,16 @@ def test_keyword_edit_rewrites_the_stored_url_only():
     assert urlseed.keywords_from_url(updated) == "Honda Odyssey EX-L"
 
 
+def test_a_search_without_keywords_is_not_named_after_its_city():
+    seed = urlseed.find_seed(
+        "https://www.craigslist.org/search/city/austin-tx?cat=cta&postal=78759", set()
+    )
+    assert seed.query == "any car"  # the path is an area, not keywords
+    assert urlseed.keywords_from_url(seed.url) is None
+    assert seed.suggested_name == "any-car"
+    assert "postal=78759" in seed.url  # the area it browses is still kept
+
+
 def test_setup_card_shows_keywords_and_offers_editing_them():
     seed = urlseed.Seed(
         url="https://x.test/s?query=civic",
