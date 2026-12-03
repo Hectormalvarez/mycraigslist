@@ -45,9 +45,16 @@ def startup_card(watch_count: int) -> str:
 def setup_card(seed: Seed, max_price: int | None, max_miles: int | None) -> tuple[str, dict]:
     """The paste-a-URL confirmation: budgets as presets, then activate."""
     owner = " (owner only)" if seed.owner_only else ""
+    area_bits = []
+    if seed.postal:
+        area_bits.append(seed.postal)
+    if seed.radius_miles:
+        area_bits.append(f"within {seed.radius_miles} mi")
+    area = f"\u2022 Area: {', '.join(area_bits)}\n" if area_bits else ""
     text = (
         "\U0001f50d New watch detected\n"
         f"\u2022 Query: {html.escape(seed.query)}{owner}\n"
+        f"{area}"
         f"\u2022 Name: {seed.suggested_name}\n"
         f"\u2022 Budget: \u2264{_money(max_price)} \u00b7 \u2264{_miles(max_miles)}\n"
         "Tap to set limits or activate:"

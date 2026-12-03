@@ -47,6 +47,17 @@ def test_urlseed_prefills_budgets_from_the_paste():
     assert malformed.max_price is None  # junk degrades to "any", never crashes
 
 
+def test_urlseed_picks_up_zip_radius_and_drops_the_fragment():
+    url = (
+        "https://www.craigslist.org/search/city/austin-tx?cat=cta&max_price=10000"
+        "&postal=78759&purveyor=owner&query=honda%20odyssey&radius=50#search=2~gallery~0"
+    )
+    seed = urlseed.find_seed(url, set())
+    assert seed.postal == "78759" and seed.radius_miles == 50
+    assert seed.query == "honda odyssey" and seed.owner_only is True
+    assert "#" not in seed.url and "postal=78759" in seed.url  # fragment gone, area kept
+
+
 def write_settings(tmp_path, toml):
     path = tmp_path / "settings.toml"
     path.write_text(toml)
