@@ -193,3 +193,30 @@ _Superseded 2026-12-01 — kept for the record; see Sprint 6._
 3. **Open:** `watch_hits` is never pruned, so `seen` is all-time while `active` follows `last_hit_at`; the two diverge for weeks-old rows, and the labels say so.
 4. **Open:** a car returned by two searches is analysed twice; cross-search comparison is deliberately gone (ADR-010 option b rejected).
 5. **Politeness unchanged:** read-side only — zero new Craigslist requests.
+
+## Sprint 9 — US-012 keyword editing + US-013 `/market` drill-down (owner: "make /market more interactive… click to see the cars and dive into them down to the car", "i want to add in keyword searching", "keep all the data")
+
+**Status: BUILT (2026-12-02). 138 tests green. Deploy to usrv-01 pending.** Stories: `docs/stories/US-012.md`, `docs/stories/US-013.md`. Architecture: ADR-011 (accepted).
+
+### Milestones (one commit per milestone, tests included)
+
+- [x] M1 store: append-only `watch_history` (name, url, keywords, limits, reason, changed_at) + `record_watch_version` / `watch_versions` — (`8d21999`)
+- [x] M2 urlseed: `keywords_from_url` reads the query back out of the URL; `parse_query_input` normalizes typed text (collapse, 120-char cap, empty → None) — (`8d21999`)
+- [x] M3 cards/ui: the setup card shows `Keywords:` and offers `🔎 Keywords`; `field == "query"` rewrites the `query` param and nothing else — (`8d21999`)
+- [x] M4 trail on change: `upsert_watch` / `set_budgets` / `rename_watch` append only when the values actually changed, with `keywords` vs `limits` distinguished — (`8d21999`)
+- [x] M5 market: band helpers (`band_of`, `label`, `in_band`, `car_token` / `parse_car_token`), `cars_page` (8/page, newest first, clamped), `car_detail` (derived band + page) — (`de9abe6`)
+- [x] M6 cards: car list + car page renderers, band buttons on Overview and Price, "unknown" for uncaptured facts — (`de9abe6`)
+- [x] M7 ui: `cr:`/`cc:` namespace dispatch, `-` for the unscoped pool, triage now swaps the button on the card that was tapped (an alert card rebuild would have deleted the car page's rows) — (`eb4eac3`)
+- [x] M8 adoption: watches that predate the trail get one `adopted` row at startup, dated to their own `created_at` — (`eb4eac3`)
+- [x] M9 validation: 66 pages and 48 car pages rendered against a snapshot of the live DB — 0 failures on length, stray-`<` and callback bytes — (`eb4eac3`)
+
+### Sprint 9 risks
+
+1. **Found:** the 64-byte callback ceiling — `mk:<watch>:c:<id>` is 60 bytes at the 32-char name cap, leaving no room for band + page; the car namespace (`cr:`/`cc:`, 58 bytes worst case) is the fix, and Back is derived instead of carried (ADR-011).
+2. **Found:** `_triage_callback` rebuilt the keyboard from `alert_card`, which would have replaced a car page's rows with a single triage row; it now swaps the button inside the message's own markup.
+3. **Found:** 82 of 346 rows store a location under three characters (`n`) — Craigslist's truncated region; the car page omits it rather than printing noise.
+4. **Open:** only 5 of 223 in-budget cars have a photo, so car pages are text-first until the capture backfill runs (`tasks/backlog.md`).
+5. **Open:** the Value page still lists 10 picks but emits 8 buttons, and its top slot is the deepest discount — the most suspicious car. Both are pre-existing and untouched by this sprint.
+6. **Data retention:** nothing was pruned or reset. Editing keywords keeps every earlier version *and* every earlier hit; old cars age out of the live view on the 48 h clock, and cleanup remains a separate future decision.
+7. **Politeness unchanged:** read-side only — zero new Craigslist requests.
+

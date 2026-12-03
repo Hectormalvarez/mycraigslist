@@ -26,7 +26,9 @@ search configuration lives in any file.
 
 - **Paste a URL** — creates a watch (cap: 5). Named watches get suggested names;
   budgets are buttons, not syntax. Hardcoded budget params in the URL are
-  stripped; your query and filters stay.
+  stripped; your query and filters stay. The card's `🔎 Keywords` button edits
+  the search's words in place — zip, radius and every other filter survive, and
+  each version lands in `watch_history`.
 - **Alert cards** — photo (when Craigslist allows hotlinking), price, miles,
   `📉` drop badge, watch label; buttons: Open · Shortlist · Hide.
 - **`/watches`** — live dashboard: per-search budgets, `seen` / `in budget` /
@@ -34,7 +36,11 @@ search configuration lives in any file.
 - **`/market`** — one search's pool right now: price bands, model years, makes,
   days listed, and cars priced 10-35% under their comparables. With several
   watches it opens a chooser; every page names the search it covers (its own
-  budget, its own listings) and shows what it excluded.
+  budget, its own listings) and shows what it excluded. Tap a **price band** to
+  see the cars behind it — eight per screen, newest first — then tap a **car** to
+  read everything stored about it (miles, title status, body/transmission/
+  drivetrain, days listed) with Open, Shortlist and Hide, and Back returning to
+  the exact screen you left.
 - **`/shortlist`** — your saved cars.
 - **Price drops** — a seller cut that stays inside a watch's budget pages you
   once per distinct price, with the drop badge.
@@ -56,7 +62,9 @@ and a watch that suddenly returns 0 results pages you a one-time canary.
 
 Or plain SQL: `sqlite3 data/cars.db`. Useful tables: `listings` (canonical
 cars + triage status), `listing_snapshots` (price history), `watches`,
-`watch_hits` (many-to-many), `poll_health` (14-day poll history).
+`watch_hits` (many-to-many), `watch_history` (every version of each search's
+query and limits, append-only, with the reason for the change), `poll_health`
+(14-day poll history).
 
 Each enriched listing also carries everything its detail page exposed, so the
 store is worth more than the alerts: `attrs` (JSON of every structured field -
