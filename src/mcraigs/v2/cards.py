@@ -1029,7 +1029,3 @@ def market_watches_card(items: list[tuple[watches.Watch, dict]]) -> tuple[str, d
         lines.append("No watches yet - paste a Craigslist search URL to create one.")
     rows.append([{"text": "\U0001f3e0 Home", "callback_data": "hm:home"}])
     return "\n".join(lines), {"inline_keyboard": rows}
-
-
-
-

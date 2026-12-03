@@ -357,16 +357,6 @@ def set_photo_url(conn: sqlite3.Connection, listing_id: str, photo_url: str) -> 
     conn.commit()
 
 
-def update_listing_miles(
-    conn: sqlite3.Connection, listing_id: str, miles: int
-) -> None:
-    """Detail-page odometer wins; the list page never carries one."""
-    conn.execute(
-        "UPDATE listings SET miles = ? WHERE listing_id = ?", (miles, listing_id)
-    )
-    conn.commit()
-
-
 def update_detail(
     conn: sqlite3.Connection,
     listing_id: str,
