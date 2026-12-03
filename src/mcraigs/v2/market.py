@@ -746,7 +746,9 @@ def page_data(
     """
     cohort = load_cohort(conn, now=now, watch=watch)
     rows = cohort.rows
-    payload: dict = {"cohort": cohort}
+    # The page rides along: an empty page must still know which page it is, or
+    # its nav claims to be page 1 and its refresh loads a different screen.
+    payload: dict = {"cohort": cohort, "page": page}
     if watch is not None:
         payload["search"] = search_context(conn, watch, now=now)
 
