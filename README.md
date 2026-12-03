@@ -24,12 +24,21 @@ search configuration lives in any file.
 
 ## Using it
 
-- **Paste a URL** — creates a watch (cap: 5). Named watches get suggested names;
+- **Add a search** — tap `+ Add search`, pick a kind (`🚗 Cars`,
+  `🪑 Furniture`, `🆕 Anything for sale`), then type the words.
+  The bot builds the search itself: city, zip and radius come from your newest
+  watch, so no category codes and no URL. Pasting a URL still works and
+  infers the kind from it (cap: 12). Named watches get suggested names;
   budgets are buttons, not syntax. Hardcoded budget params in the URL are
   stripped; your query and filters stay. The card's `🔎 Keywords` button edits
   the search's words in place — zip, radius and every other filter survive, and
   each version lands in `watch_history`. `👤 Owner / 🏪 Dealer / 👥 Anyone`
-  filters who is listing, also in place.
+  filters who is listing, also in place - where the category has both halves.
+- **Other things than cars** — a watch knows what kind of thing it is watching,
+  so the same bot runs a furniture search: no mileage cap to set, no years or
+  makes page, `condition` and `size` on the item page, price bands cut to suit
+  the category (a $500 furniture budget bands by $100, not $2,000). Adding the
+  next category is one entry in `flows.py` (ADR-016).
 - **One message** — the bot keeps a single card alive and edits it in place, so
   the chat never fills with stale keyboards. `/home` (or `/start`) is the
   dashboard: pool size, cars added today, shortlisted, poll age, one line per
@@ -67,8 +76,20 @@ clock: 80% of the cars in the live store were posted 09:00–21:00 Central, and
 23–07), so a car found at 03:00 is not announced until morning regardless.
 That is ~66 list requests per watch per day. Each cycle adds at most 10 detail
 fetches — only for priced candidates inside the watch budget and above
-`limits.min_price`. Requests back off on rate limits. Watches are capped at 5,
-and a watch that suddenly returns 0 results pages you a one-time canary.
+`limits.min_price`. Requests back off on rate limits. A watch that suddenly
+returns 0 results pages you a one-time canary.
+
+**The cadence is shared, not multiplied.** Two searches keep 15 minutes; every
+search after that stretches all of them — three poll every 22m, four every 30m,
+five every 38m, twelve every 90m — so the total stays at one list request every
+few minutes. Night stops stretching at three hours. Past 30 minutes the
+dashboard says why (`⏱ 6 searches · each waits ~45m`), and the cap is 12.
+
+**Every pool says how much it can see.** Craigslist serves one page of ~360
+results per search and ignores `s=`, so a full page means the market is bigger
+than the pool: those pages carry `window: 356 rows is Craigslist's cap`. "Free"
+listings (`$0`) are kept and priced honestly, and undated listings are never
+folded into an age bucket they did not come from.
 
 ## Exploring your data
 
