@@ -236,6 +236,21 @@ def test_every_page_renders_under_the_telegram_limit(conn):
         assert markup["inline_keyboard"][0][1]["callback_data"] == "mk:overview"
 
 
+def test_no_page_emits_html_telegram_cannot_parse(conn):
+    """Regression: a '<2k' band label was read as an opening tag by Telegram.
+
+    The dashboard is the only surface sent with parse_mode=HTML, so any stray
+    '<' or '&' in generated text is a hard delivery failure. Strip the tags we
+    do emit and assert nothing markup-ish survives.
+    """
+    fleet(conn)
+    for page in cards.MARKET_PAGES:
+        text, _ = cards.market_card(page, market.page_data(conn, page, now=NOW))
+        leftover = text.replace("<pre>", "").replace("</pre>", "")
+        assert "<" not in leftover, f"{page} emits a tag-like fragment"
+        assert "&" not in leftover.replace("&amp;", ""), f"{page} emits a raw ampersand"
+
+
 def test_value_page_escapes_html_in_titles(conn):
     add(conn, "cheap", "2012 Honda Civic LX & <b>deal</b>", 6500, year=2013, miles=115000)
     for index in range(6):

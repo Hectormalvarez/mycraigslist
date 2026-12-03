@@ -215,7 +215,7 @@ def price_bands(rows: list[dict], width: int = 2000, ceiling: int | None = None)
     while start < top:
         end = start + width
         count = sum(1 for price in prices if start < price <= end)
-        label = f"<{end // 1000}k" if start == 0 else f"{start // 1000}-{end // 1000}k"
+        label = f"\u2264{end // 1000}k" if start == 0 else f"{start // 1000}-{end // 1000}k"
         bands.append((label, count))
         start = end
     return bands
