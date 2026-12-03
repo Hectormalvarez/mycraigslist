@@ -102,7 +102,10 @@ FURNITURE = Flow(
         ("sale_size", "size"),
     ),
     price_ladder=(200, 500, 1000, 2000),
-    dealer_variants=True,
+    # `fua` is furniture *by owner*; Craigslist filters sellers inside a
+    # category, it cannot add them. Dealers live in `fud` - a different
+    # search, so there is nothing for this toggle to switch.
+    dealer_variants=False,
 )
 
 # The general "For Sale" category. Deliberately keyword-required: unfiltered it

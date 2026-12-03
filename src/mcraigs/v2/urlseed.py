@@ -137,8 +137,39 @@ def parse_query_input(text: str) -> str | None:
     return value[:MAX_KEYWORDS_CHARS] or None
 
 
-def find_seed(text: str, existing_names: set[str]) -> Seed | None:
-    """Parse a pasted URL into a Seed; None when the text holds no CR URL."""
+def build_search_url(
+    template: str, code: str, query: str | None = None
+) -> str:
+    """A watch URL for one flow, borrowing city, zip and radius.
+
+    The owner should not have to know that furniture is `fua`: picking a
+    flow and typing words is the whole creation step. Everything about
+    *where* to look comes from an existing search, so the new watch lands
+    in the same city, zip and radius without being asked.
+    """
+    parsed = urlparse(template)
+    kept = [
+        (key, value)
+        for key, value in parse_qsl(parsed.query, keep_blank_values=True)
+        if key not in BUDGET_PARAMS and key not in ("cat", "query")
+    ]
+    kept.insert(0, ("cat", code))
+    if query:
+        kept.append(("query", query))
+    path = parsed.path or "/search/city/austin-tx"
+    return urlunparse(
+        parsed._replace(path=path, query=urlencode(kept), fragment="")
+    )
+
+
+def find_seed(
+    text: str, existing_names: set[str], any_noun: str = "car"
+) -> Seed | None:
+    """Parse a pasted URL into a Seed; None when the text holds no CR URL.
+
+    `any_noun` names a search with no keywords: a car watch that browses
+    the whole category is "any car", a furniture one is "any item".
+    """
     raw = extract_url(text)
     if raw is None:
         return None
@@ -155,7 +186,7 @@ def find_seed(text: str, existing_names: set[str]) -> Seed | None:
         # A watch with no `query` param browses the whole category, and naming it
         # "austin tx" would put a location where its keywords belong - which then
         # reads as an editable keyword string in the setup card.
-        query = "any car"
+        query = f"any {any_noun}"
 
     base = slugify(query)
     name = base

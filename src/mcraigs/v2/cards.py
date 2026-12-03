@@ -85,6 +85,7 @@ def _stamp(moment: datetime | None = None) -> str:
 
 def setup_card(seed: Seed, max_price: int | None, max_miles: int | None) -> tuple[str, dict]:
     """The paste-a-URL confirmation: budgets as presets, then activate."""
+    flow = flows.for_url(seed.url)
     purveyor = purveyor_from_url(seed.url)
     listed = purveyor or "anyone"
     area_bits = []
@@ -93,13 +94,18 @@ def setup_card(seed: Seed, max_price: int | None, max_miles: int | None) -> tupl
     if seed.radius_miles:
         area_bits.append(f"within {seed.radius_miles} mi")
     area = f"\u2022 Area: {', '.join(area_bits)}\n" if area_bits else ""
+    budget = f"\u2264{_money(max_price)}"
+    if not flow.money_only:
+        budget += f" \u00b7 \u2264{_miles(max_miles)}"
+    listed_line = "" if flow.money_only else f"\u2022 Listed by: {listed}\n"
     text = (
         "\U0001f50d New watch detected\n"
+        f"\u2022 Type: {flow.emoji} {flow.label}\n"
         f"\u2022 Keywords: {html.escape(seed.query)}\n"
         f"{area}"
         f"\u2022 Name: {seed.suggested_name}\n"
-        f"\u2022 Budget: \u2264{_money(max_price)} \u00b7 \u2264{_miles(max_miles)}\n"
-        f"\u2022 Listed by: {listed}\n"
+        f"\u2022 Budget: {budget}\n"
+        f"{listed_line}"
         "Tap to set limits or activate:"
     )
     prefix = f"st:{seed.suggested_name}:{_encode(max_price)}:{_encode(max_miles)}"
@@ -133,22 +139,64 @@ def setup_card(seed: Seed, max_price: int | None, max_miles: int | None) -> tupl
         listed_button("\U0001f3ea Dealer", "d", purveyor == "dealer"),
         listed_button("\U0001f465 Anyone", "a", purveyor is None),
     ]
-    return text, {
-        "inline_keyboard": [
-            price_row,
-            miles_row,
-            area_row,
-            listed_row,
-            [
-                {"text": "\u2705 Start Watching", "callback_data": f"{prefix}:go"},
-                {"text": "\U0001f50e Keywords", "callback_data": f"{prefix}:q:c"},
-                {"text": "\u270f\ufe0f Rename", "callback_data": f"{prefix}:rn"},
-            ],
-            # A pasted URL you did not mean to paste needs a way out that does
-            # not involve creating a watch.
-            [{"text": "\U0001f3e0 Home", "callback_data": "hm:home"}],
+    rows = [price_row]
+    if not flow.money_only:  # mileage is a budget field only where it exists
+        rows.append(miles_row)
+    rows.append(area_row)
+    if flow.dealer_variants:  # a by-owner category has no dealer half to pick
+        rows.append(listed_row)
+    rows.append(
+        [
+            {"text": "\u2705 Start Watching", "callback_data": f"{prefix}:go"},
+            {"text": "\U0001f50e Keywords", "callback_data": f"{prefix}:q:c"},
+            {"text": "\u270f\ufe0f Rename", "callback_data": f"{prefix}:rn"},
         ]
-    }
+    )
+    # A pasted URL you did not mean to paste needs a way out that does not
+    # involve creating a watch.
+    rows.append([{"text": "\U0001f3e0 Home", "callback_data": "hm:home"}])
+    return text, {"inline_keyboard": rows}
+
+
+FLOW_EXAMPLES = {
+    "cars": "honda odyssey",
+    "furniture": "walnut credenza",
+    "anything": "cast iron pan",
+}
+
+
+def flow_picker_card() -> tuple[str, dict]:
+    """Pick a kind of thing to watch - not a category code, not a URL."""
+    lines = [
+        "\U0001f195 New search",
+        "What are you watching? Pick a kind and I will ask for the words.",
+    ]
+    rows = [
+        [{"text": f"{flow.emoji} {flow.label}", "callback_data": f"fl:{flow.key}"}]
+        for flow in flows.FLOWS
+    ]
+    rows.append(
+        [{"text": "\U0001f4ce Paste a URL instead", "callback_data": "hm:paste"}]
+    )
+    rows.append([{"text": "\U0001f3e0 Home", "callback_data": "hm:home"}])
+    return "\n".join(lines), {"inline_keyboard": rows}
+
+
+def keywords_prompt_card(flow, reminder: bool = False) -> tuple[str, dict]:
+    """Ask for the words this flow needs before a watch can exist."""
+    if reminder:
+        body = (
+            f"That one needs words. All of Craigslist's {flow.plural} is the "
+            "newest ~357 items city-wide - not a market, and too much to alert on."
+        )
+    else:
+        body = f"Send the words to search for, like {FLOW_EXAMPLES.get(flow.key, 'walnut credenza')}."
+        if not flow.keywords_required:
+            body += "\nSend - to watch the whole category instead."
+    return (
+        f"\U0001f50d {flow.label}\n{body}",
+        {"inline_keyboard": [[{"text": "\U0001f3e0 Home", "callback_data": "hm:home"}]]},
+    )
 
 
 def watches_card(

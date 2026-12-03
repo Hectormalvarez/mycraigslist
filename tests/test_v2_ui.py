@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from mcraigs.v2 import cards, market, scraper, store, urlseed, watches
+from mcraigs.v2 import cards, flows, market, scraper, store, urlseed, watches
 from mcraigs.v2 import settings as settings_mod
 from mcraigs.v2.telegram_ui import Bridge, market_target
 
@@ -67,7 +67,7 @@ def test_urlseed_picks_up_zip_radius_and_drops_the_fragment():
 
 def test_setup_card_rows_end_with_custom_entries():
     seed = urlseed.Seed(
-        url="https://x.test/s?postal=78759&radius=50",
+        url="https://x.test/s?cat=cta&postal=78759&radius=50",
         query="civic",
         owner_only=False,
         suggested_name="civic",
@@ -114,7 +114,7 @@ def test_listed_by_is_a_server_side_filter_on_the_url():
 
 def test_the_setup_card_shows_and_marks_the_listed_by_choice():
     seed = urlseed.Seed(
-        url="https://x.test/s?query=civic&purveyor=owner",
+        url="https://x.test/s?cat=cta&query=civic&purveyor=owner",
         query="civic",
         owner_only=True,
         suggested_name="civic",
@@ -251,7 +251,7 @@ def test_a_search_without_keywords_is_not_named_after_its_city():
 
 def test_setup_card_shows_keywords_and_offers_editing_them():
     seed = urlseed.Seed(
-        url="https://x.test/s?query=civic",
+        url="https://x.test/s?cat=cta&query=civic",
         query="civic",
         owner_only=False,
         suggested_name="civic",
@@ -263,7 +263,7 @@ def test_setup_card_shows_keywords_and_offers_editing_them():
     assert all(len(b.get("callback_data", "")) <= 64 for b in flat)
     # a 32-char name is the worst case the cap allows
     long_seed = urlseed.Seed(
-        url="https://x.test/s?query=civic",
+        url="https://x.test/s?cat=cta&query=civic",
         query="civic",
         owner_only=False,
         suggested_name="c" * watches.MAX_NAME_CHARS,
@@ -308,7 +308,7 @@ def test_settings_missing_token_rejected(tmp_path):
 
 def test_setup_card_is_lower_higher_custom_per_row():
     seed = urlseed.Seed(
-        url="https://x.test/s?purveyor=owner",
+        url="https://x.test/s?cat=cta&purveyor=owner",
         query="honda civic",
         owner_only=True,
         suggested_name="honda-civic",
@@ -747,3 +747,107 @@ def test_two_taps_in_the_same_breath_do_not_burst_requests(tmp_path, monkeypatch
     assert asyncio.run(bridge._enrich_listing("c1")) is True
     assert asyncio.run(bridge._enrich_listing("c2")) is False  # throttled
     assert calls == ["c1"]
+
+
+# ---- flows: creating a watch without knowing a category code --------------
+
+
+class _Bot:
+    def __init__(self):
+        self.sent = []
+
+    async def send_message(self, **kwargs):
+        self.sent.append(kwargs)
+
+
+class _Context:
+    def __init__(self):
+        self.bot = _Bot()
+
+
+def test_build_search_url_swaps_the_category_and_keeps_the_place():
+    template = (
+        "https://www.craigslist.org/search/city/austin-tx?cat=cta"
+        "&postal=78759&radius=50&purveyor=owner&max_price=8000&query=old"
+    )
+    url = urlseed.build_search_url(template, "fua", "walnut credenza")
+    assert "cat=fua" in url and "cat=cta" not in url
+    assert "postal=78759" in url and "radius=50" in url
+    assert "query=walnut+credenza" in url
+    assert "max_price" not in url  # budgets are columns, not URL params
+    assert url.startswith("https://www.craigslist.org/search/city/austin-tx")
+    assert "query=" not in urlseed.build_search_url(template, "sss", None)
+
+
+def test_a_watch_with_no_keywords_is_named_for_its_flow():
+    seed = urlseed.find_seed(
+        "https://www.craigslist.org/search/city/austin-tx?cat=fua", set(), any_noun="item"
+    )
+    assert seed.query == "any item" and seed.suggested_name == "any-item"
+
+
+def test_the_picker_offers_every_flow_and_a_url_door():
+    _, markup = cards.flow_picker_card()
+    cbs = [b["callback_data"] for row in markup["inline_keyboard"] for b in row]
+    for flow in flows.FLOWS:
+        assert f"fl:{flow.key}" in cbs
+    assert "hm:paste" in cbs and "hm:home" in cbs
+
+
+def test_the_setup_card_for_furniture_asks_no_car_questions():
+    seed = urlseed.Seed(
+        url="https://x.test/s?cat=fua&postal=78759",
+        query="any item",
+        owner_only=False,
+        suggested_name="any-item",
+    )
+    text, markup = cards.setup_card(seed, 500, None)
+    assert flows.FURNITURE.label in text and "Type:" in text
+    flat = [b for row in markup["inline_keyboard"] for b in row]
+    assert any(":p:" in b.get("callback_data", "") for b in flat)  # price still
+    assert not any(":m:" in b.get("callback_data", "") for b in flat)  # no miles
+    assert not any("Owner" in b["text"] for b in flat)  # no by-owner choice
+
+
+def test_the_general_flow_refuses_to_watch_everything_without_words():
+    text, _ = cards.keywords_prompt_card(flows.ANYTHING, reminder=True)
+    assert "needs words" in text
+    offered, _ = cards.keywords_prompt_card(flows.FURNITURE)
+    assert "Send -" in offered  # furniture may browse its whole category
+
+
+def test_creating_a_furniture_watch_needs_no_category_code(tmp_path):
+    s = settings_mod.load_settings(write_settings(tmp_path, MINIMAL))
+    conn = store.connect(tmp_path / "cars.db")
+    watches.upsert_watch(
+        conn,
+        "odyssey",
+        "https://www.craigslist.org/search/city/austin-tx?cat=cta&postal=78759&radius=50",
+        8000,
+        160000,
+    )
+    bridge = Bridge(s, conn)
+    context = _Context()
+
+    asyncio.run(bridge._create_from_flow(context, "furniture", "walnut credenza"))
+    seed = bridge.pending_setup
+    assert seed is not None
+    assert "cat=fua" in seed.url
+    assert "postal=78759" in seed.url and "radius=50" in seed.url
+    assert seed.query == "walnut credenza"
+    assert seed.suggested_name.startswith("walnut")
+    assert context.bot.sent, "the setup card was never rendered"
+    assert flows.FURNITURE.label in context.bot.sent[-1]["text"]
+
+
+def test_the_general_flow_will_not_start_without_keywords(tmp_path):
+    s = settings_mod.load_settings(write_settings(tmp_path, MINIMAL))
+    conn = store.connect(tmp_path / "cars.db")
+    watches.upsert_watch(conn, "odyssey", "https://x.test/s?cat=cta", 8000, 160000)
+    bridge = Bridge(s, conn)
+    context = _Context()
+
+    asyncio.run(bridge._create_from_flow(context, "anything", "-"))
+    assert bridge.pending_setup is None
+    assert "needs words" in context.bot.sent[-1]["text"]
+    assert bridge.pending_input == ("flow", "anything")  # still waiting for words

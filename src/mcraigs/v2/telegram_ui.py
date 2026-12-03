@@ -24,7 +24,7 @@ from telegram.ext import (
     filters,
 )
 
-from mcraigs.v2 import cards, live, market, scraper, store, urlseed, watches
+from mcraigs.v2 import cards, flows, live, market, scraper, store, urlseed, watches
 from mcraigs.v2.settings import Settings
 
 log = logging.getLogger(__name__)
@@ -180,6 +180,14 @@ class Bridge:
             await self._render_plain(query, *self._shortlist_view())
             return
         if action == "add":
+            # With a search already in place the bot can supply the city, zip
+            # and radius, so picking a kind replaces pasting a category URL.
+            if watches.list_watches(self.conn):
+                await self._render_plain(query, *cards.flow_picker_card())
+            else:
+                await self._render_plain(query, cards.usage_card(), cards.home_only())
+            return
+        if action == "paste":
             await self._render_plain(query, cards.usage_card(), cards.home_only())
             return
         await self._render_plain(query, *self._home_view())
@@ -367,6 +375,45 @@ class Bridge:
             log.debug("market chooser edit skipped", exc_info=True)
         await query.answer()
 
+    def _seed_template(self) -> str | None:
+        """Where a new search looks: the newest watch's city, zip and radius."""
+        items = watches.list_watches(self.conn)
+        if items:
+            return max(items, key=lambda w: w.created_at or "").url
+        return self.settings.seed_url
+
+    async def _flow_callback(self, query, key: str) -> None:
+        """A kind was picked: ask for its words, or start it straight away."""
+        flow = flows.by_key(key)
+        if flow is None:
+            await query.answer("Unknown kind.")
+            return
+        await query.answer()
+        self.pending_input = ("flow", flow.key)
+        await self._render_plain(query, *cards.keywords_prompt_card(flow))
+
+    async def _create_from_flow(self, context, key: str, text: str) -> None:
+        """Build the search from a flow plus words, then show the usual card."""
+        flow = flows.by_key(key)
+        template = self._seed_template()
+        if flow is None or template is None:
+            await self._reply(context, cards.usage_card(), cards.home_only())
+            return
+        keywords = None if text.strip() in ("-", "") else urlseed.parse_query_input(text)
+        if flow.keywords_required and not keywords:
+            self.pending_input = ("flow", flow.key)
+            await self._reply(context, *cards.keywords_prompt_card(flow, reminder=True))
+            return
+        url = urlseed.build_search_url(template, flow.codes[0], keywords)
+        existing = {w.name for w in watches.list_watches(self.conn)}
+        seed = urlseed.find_seed(url, existing, any_noun=flow.noun)
+        if seed is None:
+            await self._reply(context, cards.usage_card(), cards.home_only())
+            return
+        self.pending_setup = seed
+        card_text, markup = cards.setup_card(seed, seed.max_price, seed.max_miles)
+        await self._reply(context, card_text, markup)
+
     async def on_text(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         """Rename answers, URL pastes, and the usage fallback."""
         if not self._is_owner(update):
@@ -375,6 +422,10 @@ class Bridge:
 
         if self.pending_input is not None:
             field, name = self.pending_input
+            if field == "flow":  # the picker asked for words, not a limit
+                self.pending_input = None
+                await self._create_from_flow(context, name, text)
+                return
             await self._apply_custom(context, field, name, text)
             return
 
@@ -412,6 +463,8 @@ class Bridge:
         try:
             if parts[0] == "st":
                 await self._setup_callback(query, parts)
+            elif parts[0] == "fl" and len(parts) == 2:
+                await self._flow_callback(query, parts[1])
             elif parts[0] == "hm" and len(parts) == 2:
                 await self._home_callback(query, parts[1])
             elif parts[0] == "al" and len(parts) == 2:
