@@ -10,15 +10,16 @@ code serve a furniture or bike watch later.
 from __future__ import annotations
 
 import json
+import math
 import re
 import statistics
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from mcraigs.v2 import store, urlseed
+from mcraigs.v2 import flows, store, urlseed
 
 ACTIVE_HOURS = 48  # a row not seen by any poll in this window is stale
-PRICE_FLOOR = 500  # below this: bait, parts, or a typo - never part of a market
+PRICE_FLOOR = 500  # legacy car floor; flows carry the per-category value
 DUP_TITLE_CHARS = 32  # dedupe key = first N chars of a normalized title + price
 MIN_VALUE_PRICE = 1500  # a "value" under this is usually parts or a down payment
 TOO_GOOD = -0.35  # beyond this it is bait, a wreck, or a financing teaser
@@ -75,6 +76,10 @@ class Cohort:
     max_miles: int | None
     watch_name: str | None = None  # scope: one watch's search, or None for all
     query: str | None = None  # the human search behind that watch, when known
+    # Which kind of thing this pool is: decides the price floor, the band width
+    # and which pages make sense. Defaults to cars because that is what every
+    # view was built for; a scoped cohort reads it off the watch's URL.
+    flow: flows.Flow = flows.CARS
 
 
 def parse_ts(value: str | None) -> datetime | None:
@@ -154,6 +159,19 @@ def _watch_caps(conn, name: str) -> tuple[int | None, int | None]:
     return (row[0], row[1]) if row else (None, None)
 
 
+def _watch_flow(conn, name: str | None) -> flows.Flow:
+    """The flow this watch targets, read from its stored URL's `cat`.
+
+    A dropped watch (or one whose URL carries no category) analyses as cars:
+    that is what every view here was built for, and guessing a category from
+    the listings would relabel old rows the moment the owner edits a search.
+    """
+    if not name:
+        return flows.CARS
+    row = conn.execute("SELECT url FROM watches WHERE name = ?", (name,)).fetchone()
+    return flows.for_url(row["url"]) if row else flows.CARS
+
+
 def search_since(conn, watch: str) -> str | None:
     """When this search last started asking something different.
 
@@ -185,6 +203,7 @@ def load_cohort(
     now: datetime | None = None,
     active_hours: int = ACTIVE_HOURS,
     watch: str | None = None,
+    flow: flows.Flow | None = None,
 ) -> Cohort:
     """Tracked -> active -> in budget -> deduped, counting every drop-out.
 
@@ -197,6 +216,7 @@ def load_cohort(
     longer asks are kept, but they are not what it is watching now.
     """
     now = now or datetime.now(timezone.utc)
+    flow = flow or _watch_flow(conn, watch)
     if watch is None:
         if max_price is None and max_miles is None:
             max_price, max_miles = active_caps(conn)
@@ -237,7 +257,12 @@ def load_cohort(
 
     def in_budget(row: dict) -> bool:
         price = row["price"]
-        if price is None or price < PRICE_FLOOR:
+        # No price is not a price of zero: a listing whose price never parsed
+        # cannot be judged against a budget. A real $0 listing is a real
+        # listing wherever the flow's floor allows it (furniture, free stuff) -
+        # and `$0` is real Craigslist markup, seen on 3 of 355 live furniture
+        # rows. Cars keep their $500 bait floor.
+        if price is None or price < flow.price_floor:
             return False
         if max_price is not None and price > max_price:
             return False
@@ -266,6 +291,7 @@ def load_cohort(
         max_miles=max_miles,
         watch_name=watch,
         query=watch_label(conn, watch) if watch else None,
+        flow=flow,
     )
 
 
@@ -277,7 +303,8 @@ def _pct(sorted_values: list[int], q: float) -> int | None:
 
 
 def price_summary(rows: list[dict]) -> dict:
-    prices = sorted(row["price"] for row in rows if row["price"])
+    # `is not None`, not truthiness: a $0 listing is a priced listing.
+    prices = sorted(row["price"] for row in rows if row["price"] is not None)
     miles = sorted(row["miles"] for row in rows if row["miles"])
     return {
         "n": len(prices),
@@ -289,19 +316,67 @@ def price_summary(rows: list[dict]) -> dict:
     }
 
 
+def _band_text(low: int, high: int, width: int) -> str:
+    """'≤2k' / '2-4k' for car-scale widths, '$≤100' / '$100-200' below $1k.
+
+    Furniture's p90 is $725, so a $2,000 band would be one band - every label
+    would read '≤2k' and divide nothing. Widths under a thousand print dollars
+    because `// 1000` would render them all as '0k'.
+    """
+    if width >= 1000:
+        return f"\u2264{high // 1000}k" if low == 0 else f"{low // 1000}-{high // 1000}k"
+    return f"\u2264${high:,}" if low == 0 else f"${low:,}-{high:,}"
+
+
 def price_bands(rows: list[dict], width: int = 2000, ceiling: int | None = None):
     """(label, count) for fixed-width price bands, top band open-ended."""
-    prices = [row["price"] for row in rows if row["price"]]
+    prices = [row["price"] for row in rows if row["price"] is not None]
     top = ceiling or (max(prices) if prices else width)
     bands: list[tuple[str, int]] = []
     start = 0
     while start < top:
         end = start + width
-        count = sum(1 for price in prices if start < price <= end)
-        label = f"\u2264{end // 1000}k" if start == 0 else f"{start // 1000}-{end // 1000}k"
-        bands.append((label, count))
+        if start == 0:
+            # The first band owns $0 too: "≤2k" reads as "$0 to $2k", and a
+            # free listing that in_budget kept must not vanish from its chart.
+            count = sum(1 for price in prices if price <= end)
+        else:
+            count = sum(1 for price in prices if start < price <= end)
+        bands.append((_band_text(start, end, width), count))
         start = end
     return bands
+
+
+BANDS_TARGET = 6  # six bars fill a phone screen without scrolling
+
+
+def _nice_step(value: float) -> int:
+    """Round up to 1, 2 or 5 x 10^n - a width whose sums a person can do."""
+    if value <= 0:
+        return 1
+    magnitude = 10 ** int(math.floor(math.log10(value)))
+    for factor in (1, 2, 5, 10):
+        if value <= factor * magnitude:
+            return int(factor * magnitude)
+    return int(10 * magnitude)
+
+
+def band_width_for(flow: flows.Flow, max_price: int | None, rows: list[dict]) -> int:
+    """How wide this flow's price bands are.
+
+    A car flow names its own width (2,000) because that is what its dashboard
+    has always cut with, and re-cutting it would move every band the owner
+    knows. Everything else derives one: six bands across the watch's own budget
+    when it has one - which is stable between polls, so a band index stored in
+    a callback keeps meaning the same prices - and across the pool's p90 when
+    it does not.
+    """
+    if flow.band_width:
+        return flow.band_width
+    if max_price:
+        return _nice_step(max_price / BANDS_TARGET)
+    priced = sorted(row["price"] for row in rows if row["price"] is not None)
+    return _nice_step((_pct(priced, 0.9) or 100) / BANDS_TARGET)
 
 
 # ---- cars: the pool as individual listings, not as a distribution ----------
@@ -315,8 +390,7 @@ CARS_PER_PAGE = 8  # one screen of numbers on a phone
 
 
 def band_label(index: int, width: int = 2000) -> str:
-    low, high = index * width, (index + 1) * width
-    return f"\u2264{high // 1000}k" if low == 0 else f"{low // 1000}-{high // 1000}k"
+    return _band_text(index * width, (index + 1) * width, width)
 
 
 def band_of(price: int | None, width: int = 2000) -> int | None:
@@ -330,14 +404,16 @@ def in_band(price: int | None, index: int, width: int = 2000) -> bool:
     return price is not None and index * width < price <= (index + 1) * width
 
 
-def _cars_in_band(rows: list[dict], band: int | None) -> list[dict]:
+def _cars_in_band(rows: list[dict], band: int | None, width: int = 2000) -> list[dict]:
     """Members of one band, newest first.
 
     Newest first is deliberate: ordering by discount would put the most
     suspicious car in the first slot of every screen (bait discounts deepest),
     and an ordering the owner cannot trust poisons the whole page.
     """
-    selected = [row for row in rows if band is None or in_band(row["price"], band)]
+    selected = [
+        row for row in rows if band is None or in_band(row["price"], band, width)
+    ]
     selected.sort(
         key=lambda row: (
             row.get("posted_at") or row.get("last_seen") or "",
@@ -349,10 +425,14 @@ def _cars_in_band(rows: list[dict], band: int | None) -> list[dict]:
 
 
 def cars_page(
-    rows: list[dict], band: int | None = None, index: int = 0, per_page: int = CARS_PER_PAGE
+    rows: list[dict],
+    band: int | None = None,
+    index: int = 0,
+    per_page: int = CARS_PER_PAGE,
+    width: int = 2000,
 ) -> dict:
     """One page of cars: the items, where they sit in the list, how long it is."""
-    selected = _cars_in_band(rows, band)
+    selected = _cars_in_band(rows, band, width)
     pages = max(1, -(-len(selected) // per_page))
     index = max(0, min(index, pages - 1))
     start = index * per_page
@@ -362,7 +442,7 @@ def cars_page(
         "pages": pages,
         "total": len(selected),
         "band": band,
-        "label": band_label(band) if band is not None else "all prices",
+        "label": band_label(band, width) if band is not None else "all prices",
     }
 
 
@@ -443,13 +523,17 @@ def car_detail(
             (listing_id,),
         )
     ]
-    band = band_of(listing.get("price"))
+    # Which band this belongs to, and where inside it - both derived from the
+    # same pool and width the list page used, so Back lands on the same screen.
+    cohort = load_cohort(conn, now=now, watch=watch)
+    width = band_width_for(cohort.flow, cohort.max_price, cohort.rows)
+    band = band_of(listing.get("price"), width)
+    detail["flow"] = cohort.flow
     detail["band"] = band
+    detail["band_width"] = width
     detail["page"] = 0
     if band is not None:
-        for position, sibling in enumerate(
-            _cars_in_band(load_cohort(conn, now=now, watch=watch).rows, band)
-        ):
+        for position, sibling in enumerate(_cars_in_band(cohort.rows, band, width)):
             if sibling["listing_id"] == listing_id:
                 detail["page"] = position // CARS_PER_PAGE
                 break
@@ -752,8 +836,14 @@ def page_data(
     if watch is not None:
         payload["search"] = search_context(conn, watch, now=now)
 
+    # One width for the whole page: the bars, the band buttons and the list a
+    # band opens all have to cut at the same prices or a tap shows a count the
+    # bar never claimed.
+    width = band_width_for(cohort.flow, cohort.max_price, rows)
+    payload["band_width"] = width
+
     if page == "car":
-        payload["cars"] = cars_page(rows, band=band, index=index)
+        payload["cars"] = cars_page(rows, band=band, index=index, width=width)
     elif page == "years":
         payload["years"] = year_profile(rows)
     elif page == "makes":
@@ -763,9 +853,9 @@ def page_data(
     elif page == "value":
         payload["value"] = standouts(rows)
     else:
-        ceiling = cohort.max_price or 12000
+        ceiling = cohort.max_price or (12000 if cohort.flow.band_width else None)
         payload["summary"] = price_summary(rows)
-        payload["bands"] = price_bands(rows, ceiling=ceiling)
+        payload["bands"] = price_bands(rows, width=width, ceiling=ceiling)
         if page != "price":
             payload["health"] = {
                 "n": len(rows),

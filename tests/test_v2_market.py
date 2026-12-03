@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from mcraigs.v2 import cards, market, store, watches
+from mcraigs.v2 import cards, flows, market, store, watches
 
 NOW = datetime(2026, 12, 3, 12, 0, tzinfo=timezone.utc)
 
@@ -877,3 +877,93 @@ def test_every_market_page_offers_a_way_home(conn):
     _, unscoped = cards.market_card("overview", market.page_data(conn, "overview", now=NOW))
     assert unscoped["inline_keyboard"][-1][1]["callback_data"] == "hm:home"
 
+
+
+# ---- flows: the price model follows the category, not the car -------------
+
+FURNITURE_URL = "https://x.test/search?cat=fua&postal=78759&radius=50"
+
+
+def test_a_furniture_watch_keeps_the_pool_a_car_watch_drops(conn):
+    """The $500 bait floor is a car rule; furniture's median is $200."""
+    cheap = (15, 40, 75, 120, 250, 480)
+    for i, price in enumerate(cheap):
+        add(conn, f"f{i}", f"lamp {i}", price, category="fua")
+    watch(conn, "lamps", max_price=500, url=FURNITURE_URL)
+    for i in range(len(cheap)):
+        hit(conn, f"f{i}", "lamps")
+    watch(conn, "cars", max_price=500)
+    for i in range(len(cheap)):
+        hit(conn, f"f{i}", "cars")
+
+    furniture = market.load_cohort(conn, watch="lamps", now=NOW)
+    assert furniture.flow is flows.FURNITURE
+    assert furniture.in_budget == 6 and furniture.unique == 6
+
+    cars = market.load_cohort(conn, watch="cars", now=NOW)
+    assert cars.flow is flows.CARS
+    assert cars.in_budget == 0  # every one of them is under the car floor
+
+
+def test_a_zero_price_is_free_not_missing(conn):
+    add(conn, "z1", "curb alert sofa", 0, category="fua")
+    watch(conn, "free", max_price=500, url=FURNITURE_URL)
+    hit(conn, "z1", "free")
+
+    cohort = market.load_cohort(conn, watch="free", now=NOW)
+    assert cohort.in_budget == 1
+    assert market.price_summary(cohort.rows)["n"] == 1
+    assert cards._money(0) == "free"
+    assert cards._money(None) == "any"
+    assert cards._k(0) == "$0"
+
+
+def test_an_unpriced_listing_is_never_a_budget_match(conn):
+    """No price at all is not a price of zero."""
+    add(conn, "n1", "sofa, ask", None, category="fua")
+    watch(conn, "free", max_price=500, url=FURNITURE_URL)
+    hit(conn, "n1", "free")
+    cohort = market.load_cohort(conn, watch="free", now=NOW)
+    assert cohort.tracked == 1 and cohort.in_budget == 0
+
+
+def test_bands_are_cut_for_the_flow_not_for_cars(conn):
+    rows = [{"price": p} for p in (0, 10, 50, 90, 150, 480)]
+    assert market.band_width_for(flows.FURNITURE, 500, rows) == 100
+    bands = market.price_bands(rows, width=100, ceiling=500)
+    assert [label for label, _ in bands] == [
+        "\u2264$100", "$100-200", "$200-300", "$300-400", "$400-500"
+    ]
+    # $0 belongs to the first band, so the bars account for every priced row
+    assert bands[0][1] == 4  # 0, 10, 50, 90
+    assert sum(count for _, count in bands) == len(rows)
+
+
+def test_band_width_derives_from_the_budget_when_there_is_one(conn):
+    rows = [{"price": p} for p in (10, 50, 725, 5495)]
+    # The watch's own cap keeps the width stable between polls, so a band
+    # index in a callback keeps meaning the same prices.
+    assert market.band_width_for(flows.FURNITURE, 500, rows) == 100
+    assert market.band_width_for(flows.FURNITURE, 2000, rows) == 500
+    # No budget at all: fall back to the pool's own spread.
+    # p90 is 5,495 here, so an unbudgeted furniture pool cuts at 1,000.
+    assert market.band_width_for(flows.FURNITURE, None, rows) == 1000
+
+
+def test_car_bands_are_byte_identical(conn):
+    rows = [{"price": p} for p in (1500, 2500, 3900)]
+    assert market.band_width_for(flows.CARS, 12000, rows) == 2000
+    bands = market.price_bands(rows, width=2000, ceiling=6000)
+    assert [label for label, _ in bands] == ["\u22642k", "2-4k", "4-6k"]
+    # 1,500 lands in "≤2k"; 2,500 and 3,900 in "2-4k"; none in "4-6k"
+    assert [count for _, count in bands] == [1, 2, 0]
+
+
+def test_a_furniture_item_finds_its_own_band_on_the_way_back(conn):
+    add(conn, "d1", "solid oak desk", 150, category="fua")
+    watch(conn, "furn", max_price=500, url=FURNITURE_URL)
+    hit(conn, "d1", "furn")
+    detail = market.car_detail(conn, "d1", now=NOW, watch="furn")
+    assert detail["band_width"] == 100
+    assert detail["band"] == 1  # $100-200
+    assert detail["flow"] is flows.FURNITURE

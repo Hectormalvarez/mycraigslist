@@ -45,7 +45,11 @@ def radius_choices(current: int | None) -> tuple[int, int]:
 
 
 def _money(value: int | None) -> str:
-    return f"${value:,}" if value else "any"
+    if value is None:
+        return "any"
+    if value == 0:
+        return "free"  # a real $0 listing, not an absent one
+    return f"${value:,}"
 
 
 def _miles(value: int | None) -> str:
