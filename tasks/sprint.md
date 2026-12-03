@@ -114,7 +114,7 @@ Legacy settings keep working unchanged (one search named `main`). New searches a
 
 ## Sprint 5 — US-007 chat-managed searches
 
-**Status: PLANNED (2026-12-01 — Gates 1–3 passed; awaiting Gate 4 human sign-off before any code).** Story: `docs/stories/US-007.md` (Gate 1 approved). Audit: `docs/audits/US-007-ux-audit.md`. Architecture: ADR-007 **accepted** with Architect constraints (verdict: Yes — see ADR-007 "Constraints" section).
+**Status: SUPERSEDED (2026-12-01 — owner chose path C, the v2 rebuild; see Sprint 6 and ADR-008). T34–T39 die unstarted; their substance lives on inside US-007R.**
 
 ### Epic: mycraigslist v1
 
@@ -128,9 +128,26 @@ Legacy settings keep working unchanged (one search named `main`). New searches a
 
 ### Sprint 5 risks
 
-1. two sources of truth (file vs store) can confuse debugging — settled by ADR-007: the store wins; the file only seeds an empty table; `/searches` is the answer to "why is it polling this URL?"
-2. mid-cycle `/dropsearch` while a poll loop iterates — the search list is materialized once per cycle, so drops apply next cycle; no iterator invalidation
-3. a lost `/addsearch` confirmation (at-most-once replies, Sprint 2 advisory) leaves doubt — `/searches` verifies; hardening stays deferred (audit finding 5)
-4. re-adding a dropped name starts a fresh watch while old rows keep the name — histories can mix; visible via `/searches` counts; accepted
-5. scope creep — three commands only; in-place editing and per-search keywords stay cut (audit)
+_Superseded 2026-12-01 — kept for the record; see Sprint 6._
+
+## Sprint 6 — US-007R v2 rebuild (Gate 4 passed: owner path C, rewrite authority granted)
+
+**Status: IN PROGRESS (2026-12-01).** Story: `docs/stories/US-007R.md`. Architecture: ADR-008 (accepted). The live v1 container on usrv-01 keeps running untouched until M6.
+
+### Milestones (one commit per milestone, tests included)
+
+- [x] M1 docs: ADR-008 + US-007R supersession; sprints 4–5 ledger closed — ~1h
+- [ ] M2 store v2: v2 schema (`watches`/`watch_hits`/`poll_health`/triage columns), idempotent v1→v2 migration rehearsed on a live-DB copy, watch CRUD + hits + health helpers — ~3h
+- [ ] M3 scraper: async fetch + parse + photo extraction, guard (≤10 detail fetches/cycle, `min_price` bait filter), stagger math, zero-result canary — ~3h
+- [ ] M4 telegram layer: PTB wiring, `setMyCommands`, startup card, bare-URL paste → setup card with budget-preset keys, all callback handlers, triage button edits — ~4h
+- [ ] M5 manager + outbox + drops: per-watch jittered tasks, new-watch baseline-3, delivery outbox with retry, price-crossing pushes — ~3h
+- [ ] M6 QA + deploy: live-DB-copy dry-run, Dockerfile/compose update, container switch on usrv-01, live verify AC1–AC6 — ~2h
+
+### Sprint 6 risks
+
+1. PTB API churn — version pinned in `pyproject.toml`; a callbacks smoke test lands in M4 before anything else builds on it
+2. migration touches the live DB once, at M6 — rehearsed on a copy at M2, the same way US-004 rehearsed its ALTERs
+3. politeness regressions — stagger semantics and guard caps are unit-pinned in M3; `poll_health` makes live behavior inspectable
+4. photo availability is partial — detail HTML retention began 2026-11-30, so the pre-existing pool is mostly photo-less; cards degrade to text per AC4
+5. parked features (scoring, digest, text explorer) — explicitly out of scope in US-007R; they return as stories, not silently
 
