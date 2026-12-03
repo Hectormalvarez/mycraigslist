@@ -561,6 +561,50 @@ def test_watches_card_shows_what_each_search_asks_for(tmp_path):
     assert "poll 12m" in text
 
 
+def test_a_keyword_edit_starts_a_fresh_pool_without_deleting_anything(conn):
+    add(conn, "old1", "2012 Honda Civic", 6000, year=2012, miles=100000, posted_at=ts(24))
+    add(conn, "old2", "2013 Honda Civic EX", 7000, year=2013, miles=100000, posted_at=ts(24))
+    add(conn, "new1", "2015 Honda Odyssey", 6200, year=2015, miles=100000, posted_at=ts(2))
+    watch(conn, "vans", 12000, url="https://x.test/s?query=honda+odyssey")
+    hit(conn, "old1", "vans", hours_ago=30)
+    hit(conn, "old2", "vans", hours_ago=30)
+    hit(conn, "new1", "vans", hours_ago=1)
+
+    conn.execute(
+        "INSERT INTO watch_history"
+        " (watch_name, url, keywords, max_price, max_miles, reason, changed_at)"
+        " VALUES (?,?,?,?,?,?,?)",
+        ("vans", "https://x.test/s?query=honda+odyssey", "honda odyssey",
+         12000, None, "keywords", ts(20)),
+    )
+    conn.commit()
+
+    cohort = market.load_cohort(conn, watch="vans", now=NOW)
+    assert [row["listing_id"] for row in cohort.rows] == ["new1"]  # the query it asks now
+    assert cohort.tracked == 1
+    # nothing was deleted: the old query's hits are still on disk for analysis
+    assert store.count_for_watch(conn, "vans") == 3
+
+
+def test_a_budget_change_does_not_reset_the_pool(conn):
+    add(conn, "c1", "2012 Honda Civic", 6000, year=2012, miles=100000, posted_at=ts(24))
+    add(conn, "c2", "2013 Honda Civic EX", 7000, year=2013, miles=100000, posted_at=ts(24))
+    watch(conn, "civic", 8000, url="https://x.test/s?query=honda+civic")
+    hit(conn, "c1", "civic", hours_ago=30)
+    hit(conn, "c2", "civic", hours_ago=30)
+    conn.execute(
+        "INSERT INTO watch_history"
+        " (watch_name, url, keywords, max_price, max_miles, reason, changed_at)"
+        " VALUES (?,?,?,?,?,?,?)",
+        ("civic", "https://x.test/s?query=honda+civic", "honda civic",
+         10000, None, "limits", ts(20)),
+    )
+    conn.commit()
+
+    # same query, wider budget: the cars it returned are still its pool
+    assert market.load_cohort(conn, watch="civic", now=NOW).tracked == 2
+
+
 def test_a_car_page_names_the_search_that_found_it(conn):
     add(conn, "c1", "2012 Honda Civic", 6000, year=2012, miles=100000, posted_at=ts(24 * 3))
     watch(conn, "civic", 12000, url="https://x.test/s?query=honda+civic")

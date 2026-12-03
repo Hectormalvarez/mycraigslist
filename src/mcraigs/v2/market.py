@@ -154,6 +154,28 @@ def _watch_caps(conn, name: str) -> tuple[int | None, int | None]:
     return (row[0], row[1]) if row else (None, None)
 
 
+def search_since(conn, watch: str) -> str | None:
+    """When this search last started asking something different.
+
+    A keyword edit changes what the watch returns, but `watch_hits` is
+    deliberately never pruned - so without this boundary the market keeps
+    showing the pool of the query the owner just replaced, for up to 48 hours,
+    which reads as "the edit did nothing". Hits before this moment came from a
+    query the watch no longer asks: they stay in the database for analysis and
+    simply stop counting as what this search sees now.
+
+    Budget and rename changes do not move it: the search still returns the same
+    cars, only the filter on them changed.
+    """
+    row = conn.execute(
+        "SELECT changed_at FROM watch_history"
+        " WHERE watch_name = ? AND reason IN ('created', 'adopted', 'keywords')"
+        " ORDER BY id DESC LIMIT 1",
+        (watch,),
+    ).fetchone()
+    return row[0] if row else None
+
+
 def load_cohort(
     conn,
     max_price: int | None = None,
@@ -168,7 +190,9 @@ def load_cohort(
     watch's own limits, so "the pool right now" means the market this search
     sees rather than every listing any watch ever stored. Recency is then the
     hit clock (`watch_hits.last_hit_at`) - when this search last returned the
-    car - not `last_seen`, which every other watch's poll also refreshes.
+    car - not `last_seen`, which every other watch's poll also refreshes. The
+    pool also starts at `search_since`: hits recorded for a query this watch no
+    longer asks are kept, but they are not what it is watching now.
     """
     now = now or datetime.now(timezone.utc)
     if watch is None:
@@ -186,6 +210,7 @@ def load_cohort(
     else:
         if max_price is None and max_miles is None:
             max_price, max_miles = _watch_caps(conn, watch)
+        since = search_since(conn, watch)
         rows = [
             dict(row)
             for row in conn.execute(
@@ -193,8 +218,9 @@ def load_cohort(
                 " l.first_seen, l.last_seen, l.url, l.seller_type, l.title_status,"
                 " l.category, l.removed_at, h.last_hit_at"
                 " FROM watch_hits h JOIN listings l ON l.listing_id = h.listing_id"
-                " WHERE h.watch_name = ?",
-                (watch,),
+                " WHERE h.watch_name = ?"
+                + (" AND h.last_hit_at >= ?" if since else ""),
+                (watch, since) if since else (watch,),
             )
         ]
         clock = "last_hit_at"
