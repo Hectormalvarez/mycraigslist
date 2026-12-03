@@ -21,6 +21,7 @@ from telegram.ext import (
     CommandHandler,
     ContextTypes,
     MessageHandler,
+    TypeHandler,
     filters,
 )
 
@@ -104,6 +105,10 @@ class Bridge:
         log.info("live message after startup: id=%s view=%s", self.live.message_id, self.live.view)
 
     def _register(self) -> None:
+        # First in the chain: every update says what it is, so "the bot heard me
+        # and did nothing" and "the bot never heard me" stop looking identical.
+        self.app.add_handler(TypeHandler(Update, self._audit), group=-1)
+        self.app.add_error_handler(self._on_error)
         self.app.add_handler(CommandHandler("home", self.cmd_home))
         self.app.add_handler(CommandHandler("start", self.cmd_home))
         self.app.add_handler(CommandHandler("watches", self.cmd_watches))
@@ -111,6 +116,29 @@ class Bridge:
         self.app.add_handler(CommandHandler("shortlist", self.cmd_shortlist))
         self.app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, self.on_text))
         self.app.add_handler(CallbackQueryHandler(self.on_callback))
+
+    async def _audit(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """One line per update received, before any handler decides anything."""
+        message = getattr(update, "message", None)
+        query = getattr(update, "callback_query", None)
+        chat = getattr(update, "effective_chat", None)
+        if message is not None:
+            body = (message.text or "")[:40]
+        elif query is not None:
+            body = f"tap {query.data}"
+        else:
+            body = "other"
+        log.info("heard: chat=%s %r", getattr(chat, "id", None), body)
+        # The owner's own command bubbles are not part of a one-card chat.
+        if message is not None:
+            try:
+                await message.delete()
+            except Exception:  # noqa: BLE001 - too old, or Telegram said no
+                log.debug("could not delete the incoming message", exc_info=True)
+
+    async def _on_error(self, update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """A handler that blows up must say so in the log, with a traceback."""
+        log.error("handler failed for %r", update, exc_info=context.error)
 
     def _is_owner(self, update: Update) -> bool:
         """Only the owner's chat is served - and a rejection is never silent.
