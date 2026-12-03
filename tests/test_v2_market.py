@@ -1,4 +1,4 @@
-"""US-008: the market dashboard - cohort math, segments, and rendering."""
+"""The /market dashboard: cohort math, segment profiles, and page rendering."""
 
 from datetime import datetime, timedelta, timezone
 
