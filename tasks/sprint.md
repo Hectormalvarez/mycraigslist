@@ -132,7 +132,7 @@ _Superseded 2026-12-01 — kept for the record; see Sprint 6._
 
 ## Sprint 6 — US-007R v2 rebuild (Gate 4 passed: owner path C, rewrite authority granted)
 
-**Status: PAUSED mid-sprint (2026-12-01, after M2) — resuming in a new session. Read ADR-008 + US-007R, then start at M3.** Story: `docs/stories/US-007R.md`. Architecture: ADR-008 (accepted). The live v1 container on usrv-01 keeps running untouched until M6.
+**Status: SHIPPED (2026-12-02) — v2 deployed to usrv-01; 59 tests green; migration rehearsed on a live copy and run on the live DB (437 listings, 438 hits, watch `main` seeded). Owner-side chat verification of the startup card + URL-paste flow is the only open checkbox.** Story: `docs/stories/US-007R.md`. Architecture: ADR-008 (accepted).
 
 ### Milestones (one commit per milestone, tests included)
 
@@ -141,7 +141,7 @@ _Superseded 2026-12-01 — kept for the record; see Sprint 6._
 - [x] M3 scraper: async fetch + parse + photo extraction, guard (≤10 detail fetches/cycle, `min_price` bait filter), stagger math, zero-result canary — ~3h
 - [x] M4 telegram layer: PTB wiring, `setMyCommands`, startup card, bare-URL paste → setup card with budget-preset keys, all callback handlers, triage button edits — ~4h
 - [x] M5 manager + outbox + drops: per-watch jittered tasks, new-watch baseline-3, delivery outbox with retry, price-crossing pushes — ~3h
-- [ ] M6 QA + deploy: live-DB-copy dry-run, Dockerfile/compose update, container switch on usrv-01, live verify AC1–AC6 — ~2h
+- [x] M6 QA + deploy: live-DB-copy dry-run, Dockerfile/compose update, container switch on usrv-01, live verify AC1–AC6 — ~2h (migration verified on a 437-listing copy; deployed 2026-12-02: polls healthy, 5 historical price-drop cards delivered, unchanged-dedupe confirmed; owner to confirm startup card + URL-paste flow in chat)
 
 ### Sprint 6 risks
 

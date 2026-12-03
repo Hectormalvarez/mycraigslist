@@ -1,52 +1,27 @@
 # mycraigslist settings — copy to settings.toml and fill in your values.
-# One file, every knob. No personal values live in code.
-
-[budget]
-max_price = 9500        # USD — your price ceiling
-max_miles = 120000      # odometer ceiling; listings over this are ignored
-
-[craigslist]
-# Paste the search URL from one of your saved Craigslist searches.
-# Put Craigslist's own filters in the URL — they run server-side and keep
-# your footprint small. Example:
-#   https://sfbay.craigslist.org/sby/cta?max_price=9500&max_auto_miles=120000
-# Narrower area + filters = fewer fetched pages. The watcher fetches a detail
-# page per new candidate to read the odometer, so a wide "everything" search
-# means real request volume. Your saved search URL already does this right.
-search_url = "https://sfbay.craigslist.org/search/sby/cta?max_price=9500&max_auto_miles=120000"
-
-# --- US-006 knobs: multiple targeted searches (optional) ---
-# Define named watches, each with its own budget. Omit this section to keep
-# the single search above (it becomes a watch named "main"). Cap: 5 searches
-# (~64 list fetches/day each at the default cadence).
-# [[searches]]
-# name = "civic"
-# url = "https://sfbay.craigslist.org/search/sby/cta?query=civic&max_price=8000&max_auto_miles=120000"
-# max_price = 8000        # optional: falls back to [budget]
-# max_miles = 120000      # optional: falls back to [budget]
-
-[polling]
-interval_minutes = 10   # minutes between checks during peak posting hours
-offpeak_interval_minutes = 30  # slower cadence outside peak hours
-peak_start = 16         # peak posting window starts 16:00 local...
-peak_end = 22           # ...and ends 22:00
-jitter_seconds = 90     # random +- jitter added to each wait
+# v2 (ADR-008): this file holds infrastructure secrets only. Watches live in
+# the database and are managed entirely from the Telegram chat.
 
 [telegram]
 bot_token = "123456:ABC..."   # from @BotFather
 chat_id = "123456789"         # your numeric chat id (@userinfobot tells you)
 
+[limits]
+min_price = 1500              # down-payment bait floor; dropped before any detail fetch
+
+[quiet_hours]
+start = 23                    # no pushes 23:00 -> 07:00
+end = 7                       # matches wait for the morning
+
 [server]
 data_dir = "data"             # where cars.db lives
 
-# --- US-002 knobs (recognized once scoring lands; harmless now) ---
-[scoring]
-instant_score_threshold = 75  # 0-100; at or above pushes instantly
-
-[digest]
-hour = 9                      # local hour the daily digest fires
-max_items = 10                # top-N ranked listings per digest
-
-[quiet_hours]
-start = 23                    # no instant pushes 23:00 -> 07:00
-end = 7                       # quiet matches wait for the digest
+# --- one-time migration seed (optional) ---
+# If your database predates v2, the first boot turns this legacy search into
+# a watch named "main" and claims the existing listings. After that, this
+# section is inert no matter what it says. Delete it once migrated.
+# [craigslist]
+# search_url = "https://austin.craigslist.org/search/cta?max_price=9500&max_auto_miles=150000"
+# [budget]
+# max_price = 9500
+# max_miles = 150000

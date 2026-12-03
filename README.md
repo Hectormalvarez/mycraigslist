@@ -1,6 +1,10 @@
 # mycraigslist
 
-Personal Craigslist used-car deal watcher. Polls one Craigslist search on a polite schedule, filters listings by your price and mileage thresholds, and pushes matches to Telegram. All data lands in a local SQLite file you can explore freely.
+Personal Craigslist used-car deal watcher, run entirely from Telegram. Paste a
+Craigslist search URL into the chat to create a watch; every watch polls on a
+polite staggered schedule, filters by its own price/mileage budget, and sends
+photo-first deal cards with one-thumb triage. All data lands in a local SQLite
+file you can explore freely.
 
 **Personal use only.** Scraping violates Craigslist's ToS — never host this publicly or redistribute its data.
 
@@ -8,18 +12,35 @@ Personal Craigslist used-car deal watcher. Polls one Craigslist search on a poli
 
 1. `python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"`
 2. `cp settings.example.toml settings.toml`
-3. Get a bot token from [@BotFather](https://t.me/BotFather), message your bot once, and put the token plus your chat id (via [@userinfobot](https://t.me/userinfobot)) into `settings.toml`
-4. Paste a Craigslist search URL from one of your saved searches into `settings.toml` — keep it narrow (subarea + `max_auto_miles` in the URL); Craigslist enforces those server-side, which keeps your request footprint small
-5. Run: `.venv/bin/python -m mcraigs`
+3. Get a bot token from [@BotFather](https://t.me/BotFather), message your bot
+   once, and put the token plus your chat id (via [@userinfobot](https://t.me/userinfobot))
+   into `settings.toml`
+4. Run: `.venv/bin/python -m mcraigs`
 
-Alerts land in Telegram; data lands in `data/cars.db`.
+The bot announces itself in your chat. Paste any Craigslist **search** URL
+(not a listing URL) — a setup card appears with budget-preset buttons; tap
+**Start Watching** and the newest three matches arrive within a minute. No
+search configuration lives in any file.
 
-> Tip: launch with `nohup .venv/bin/python -m mcraigs >> watcher.log 2>&1 &` —
-> the double `>>` appends across restarts instead of wiping the log.
+## Using it
+
+- **Paste a URL** — creates a watch (cap: 5). Named watches get suggested names;
+  budgets are buttons, not syntax. Hardcoded budget params in the URL are
+  stripped; your query and filters stay.
+- **Alert cards** — photo (when Craigslist allows hotlinking), price, miles,
+  `📉` drop badge, watch label; buttons: Open · Shortlist · Hide.
+- **`/watches`** — live dashboard: budgets, seen counts, Pause / Edit Limits / Drop.
+- **`/shortlist`** — your saved cars.
+- **Price drops** — a seller cut that stays inside a watch's budget pages you
+  once per distinct price, with the drop badge.
 
 ## Politeness (why this isn't abusive)
 
-One list-page fetch per interval (default ~10 min) per search, plus one detail fetch per *new* listing that passes your price filter — the same listings you would open manually while checking your saved search. Requests carry jitter and back off on rate limits. Multiple searches multiply the list-fetch line linearly; the config caps them at 5 to keep the total budget honest.
+Each watch fetches its list page on its own jittered ~10m ± 2m timer (staggered
+at creation, so five watches never burst together), plus at most 10 detail
+fetches per cycle — only for priced candidates inside the watch budget and above
+`limits.min_price`. Requests back off on rate limits. Watches are capped at 5,
+and a watch that suddenly returns 0 results pages you a one-time canary.
 
 ## Exploring your data
 
@@ -28,7 +49,9 @@ One list-page fetch per interval (default ~10 min) per search, plus one detail f
 .venv/bin/datasette data/cars.db   # binds localhost only
 ```
 
-Or plain SQL: `sqlite3 data/cars.db`.
+Or plain SQL: `sqlite3 data/cars.db`. Useful tables: `listings` (canonical
+cars + triage status), `listing_snapshots` (price history), `watches`,
+`watch_hits` (many-to-many), `poll_health` (14-day poll history).
 
 ## Running in Docker
 
@@ -39,5 +62,12 @@ docker compose down            # stop
 ```
 
 `settings.toml` and `data/` are bind-mounted, so the image holds no secrets
-and no history. Set `TZ` in `docker-compose.yml` to your timezone - peak
-and quiet hours run on local time.
+and no history. Set `TZ` in `docker-compose.yml` to your timezone - quiet
+hours run on local time.
+
+## Upgrading from v1
+
+First boot against a v1 database migrates in place: listings, price history,
+poster dates and retained detail HTML all survive; the legacy `search_url` and
+`[budget]` in `settings.toml` seed one watch named `main` (once, ever) and
+claim the existing pool. Delete those sections afterwards — they are inert.
