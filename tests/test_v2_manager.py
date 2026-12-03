@@ -96,9 +96,17 @@ def test_baseline_alerts_newest_three_and_seeds_the_rest(tmp_path):
         queued = await mgr.poll_once(watch, baseline=True)
         assert queued == 3  # newest-3 feedback burst
         await mgr.deliver_pending()
-        assert len(rec.sent) == 3
-        assert all("civic" in message["text"] for message in rec.sent)
-        assert any("2015 car 5" in message["text"] for message in rec.sent)  # newest first
+        assert len(rec.sent) == 1  # the burst is one card, not three
+        digest = rec.sent[0]
+        assert "3 new cars" in digest["text"] and "civic" in digest["text"]
+        assert "2015 car 5" in digest["text"]  # newest first
+        rows = digest["markup"]["inline_keyboard"]
+        # every car in the burst stays one tap from its own card
+        assert [row[0]["callback_data"] for row in rows[:-1]] == [
+            "al:S5",
+            "al:S4",
+            "al:S3",
+        ]
         assert store.count_for_watch(conn, "civic") == 6  # every car seeded silently
 
     asyncio.run(run())

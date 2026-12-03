@@ -265,33 +265,84 @@ class WatchManager:
     # ---- outbox delivery -------------------------------------------------
 
     async def deliver_pending(self) -> int:
-        """Send every pending alert once; failures retry, exhaustion notifies."""
+        """Send every pending alert once, as one message; failures retry.
+
+        A cycle can queue several cars at once and the bot keeps a single
+        message, so the batch is delivered as one card instead of a stack where
+        only the last would still be visible.
+        """
         if self.quiet_check():
             return 0  # quiet hours: hold the outbox until morning
-        sent = 0
-        for alert in outbox.pending_alerts(self.conn):
-            lid, channel = alert["listing_id"], alert["channel"]
-            if outbox.gave_up(self.conn, lid, channel):
-                continue
-            try:
-                payload = json.loads(alert["payload"])
-            except json.JSONDecodeError:
-                payload = {"text": str(alert["payload"])}
-            try:
-                await self.send(
-                    text=payload.get("text", ""),
-                    markup=payload.get("markup"),
-                    photo_url=payload.get("photo"),
-                )
-            except Exception as exc:  # noqa: BLE001 - delivery never crashes the loop
-                log.warning("alert delivery failed for %s: %s", lid, exc)
-                outbox.bump_attempt(self.conn, lid, channel)
-                if outbox.gave_up(self.conn, lid, channel):
+        pending = [
+            alert
+            for alert in outbox.pending_alerts(self.conn)
+            if not outbox.gave_up(self.conn, alert["listing_id"], alert["channel"])
+        ]
+        if not pending:
+            return 0
+        payloads = [(alert, self._payload(alert)) for alert in pending]
+        try:
+            await self.send(**self._batch(payloads))
+        except Exception as exc:  # noqa: BLE001 - delivery never crashes the loop
+            log.warning("alert delivery failed for %d alert(s): %s", len(payloads), exc)
+            for alert, _ in payloads:
+                outbox.bump_attempt(self.conn, alert["listing_id"], alert["channel"])
+                if outbox.gave_up(self.conn, alert["listing_id"], alert["channel"]):
                     outbox.queue_gave_up_notice(self.conn, alert)
+            return 0
+        for alert, _ in payloads:
+            outbox.mark_sent(self.conn, alert["listing_id"], alert["channel"])
+        return len(payloads)
+
+    @staticmethod
+    def _payload(alert) -> dict:  # noqa: ANN001
+        try:
+            payload = json.loads(alert["payload"])
+        except json.JSONDecodeError:
+            return {"text": str(alert["payload"])}
+        return payload if isinstance(payload, dict) else {"text": str(alert["payload"])}
+
+    def _batch(self, payloads) -> dict:  # noqa: ANN001
+        """One message per delivery pass: a burst of cars becomes one card."""
+        if len(payloads) == 1:
+            # Same shape as the digest below: send() takes photo_url, a stored
+            # payload calls it photo.
+            payload = payloads[0][1]
+            return {
+                "text": payload.get("text", ""),
+                "markup": payload.get("markup"),
+                "photo_url": payload.get("photo"),
+            }
+        cars: list[dict] = []
+        notices: list[str] = []
+        for alert, payload in payloads:
+            listing_id = alert["listing_id"]
+            if listing_id.startswith("meta:") or not payload.get("markup"):
+                notices.append(payload.get("text", ""))
                 continue
-            outbox.mark_sent(self.conn, lid, channel)
-            sent += 1
-        return sent
+            listing = store.get_listing(self.conn, listing_id) or {}
+            cars.append(
+                {
+                    "listing_id": listing_id,
+                    "title": listing.get("title"),
+                    "price": listing.get("price"),
+                    "watch": self._watch_for(listing_id),
+                }
+            )
+        digest_text, markup = cards.alert_digest_card(cars) if cars else ("", None)
+        head = "\n\n".join(part for part in notices if part)
+        return {
+            "text": "\n\n".join(part for part in (head, digest_text) if part),
+            "markup": markup,
+        }
+
+    def _watch_for(self, listing_id: str) -> str | None:
+        row = self.conn.execute(
+            "SELECT watch_name FROM watch_hits WHERE listing_id = ?"
+            " ORDER BY last_hit_at DESC LIMIT 1",
+            (listing_id,),
+        ).fetchone()
+        return row["watch_name"] if row is not None else None
 
     async def _outbox_loop(self) -> None:
         while True:
