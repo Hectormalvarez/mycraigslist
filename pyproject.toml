@@ -1,9 +1,32 @@
 [project]
 name = "mcraigs"
 version = "0.1.0"
-description = "Personal Craigslist used-car deal watcher"
+description = "Personal Craigslist used-car deal watcher, driven from Telegram"
 readme = "README.md"
 requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Hector Alvarez", email = "alvarez.hectorm@outlook.com" }]
+keywords = [
+    "craigslist",
+    "telegram-bot",
+    "used-cars",
+    "deal-finder",
+    "web-scraping",
+    "sqlite",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: End Users/Desktop",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Communications :: Chat",
+    "Topic :: Internet :: WWW/HTTP",
+]
 dependencies = [
     "httpx>=0.27",
     "beautifulsoup4>=4.12",
@@ -13,8 +36,16 @@ dependencies = [
 [project.optional-dependencies]
 dev = ["pytest>=8"]
 
+[project.urls]
+Repository = "https://github.com/Hectormalvarez/mycraigslist"
+Issues = "https://github.com/Hectormalvarez/mycraigslist/issues"
+Decisions = "https://github.com/Hectormalvarez/mycraigslist/tree/main/docs/decisions"
+
+[project.scripts]
+mcraigs = "mcraigs.v2.app:run"
+
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
@@ -22,3 +53,4 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
