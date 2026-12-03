@@ -175,7 +175,7 @@ _Superseded 2026-12-01 — kept for the record; see Sprint 6._
 
 ## Sprint 8 — US-011 watch-scoped `/market` (owner: "tie /market to /watches; the data should match up to the search")
 
-**Status: SHIPPED (2026-12-02).** 124 tests green. Story: `docs/stories/US-011.md`. Architecture: ADR-010 (accepted).
+**Status: DEPLOYED (2026-12-02).** Pushed and rebuilt on usrv-01 at `ec2473b`; startup clean, `austin-odyssey` polling (`ok=1`, `unchanged`); all six pages rendered read-only against the live DB (`seen=351`, `in_budget=223`, `unique=213`, 0 failures); DB backed up to `data/cars.db.pre-us011` first. 124 tests green. Story: `docs/stories/US-011.md`. Architecture: ADR-010 (accepted). Owner chat walkthrough pending.
 
 ### Milestones (one commit per milestone, tests included)
 
