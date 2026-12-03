@@ -50,7 +50,10 @@ search configuration lives in any file.
   the exact screen you left. The first time you open a car that has never been
   read, its detail page is fetched once (posted date, odometer, title status,
   attributes, photo) — after that it is instant and offline.
-- **`/shortlist`** — your saved cars.
+- **`/shortlist`** — your saved cars. A car that leaves Craigslist keeps its
+  row and gains `❌ no longer listed (date)`: the post's own URL is fetched to
+  confirm it answers 404 before anything is marked, so a keyword edit can never
+  condemn a saved car. One alert per car, never a false one.
 - **Price drops** — a seller cut that stays inside a watch's budget pages you
   once per distinct price, with the drop badge.
 
