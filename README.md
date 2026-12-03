@@ -49,9 +49,12 @@ search configuration lives in any file.
   dashboard: pool size, cars added today, shortlisted, poll age, one line per
   search, and every way in. Dashboards carry `as of 23:09` and a `🔄 Refresh`,
   because the counts are a snapshot. Every card carries `🏠 Home`.
-- **Alert cards** — photo (when Craigslist allows hotlinking), price, miles,
-  `📉` drop badge, watch label; buttons: Open · Shortlist · Hide. A burst of new
-  cars arrives as **one** card listing them, with a button per car.
+- **Alert cards** — photo, price, miles, `📉` drop badge, watch label; buttons:
+  Open · Shortlist · Hide. A burst of new cars arrives as **one** card listing
+  them, with a button per car. The photo is the listing's own `og:image`, which
+  lives on the detail page and nowhere else: a car the bot has not read yet is
+  text-first, and gains its photo the first time it is opened. Some posts block
+  hotlinking, and a refused photo falls back to the text card.
 - **`/watches`** — live dashboard: per-search budgets, `seen` / `in budget` /
   `active` counts, a `📊 Market` button, Pause / Edit Limits / Drop.
 - **`/market`** — one search's pool right now: price bands, model years, makes,
