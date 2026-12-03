@@ -390,8 +390,12 @@ def test_market_chooser_lists_each_watch(tmp_path):
 
     text, markup = cards.market_watches_card(items)
     assert "choose a search" in text and "civic" in text and "trucks" in text
-    callbacks = [row[0]["callback_data"] for row in markup["inline_keyboard"]]
-    assert callbacks == ["mk:civic:overview", "mk:trucks:overview"]
+    rows = markup["inline_keyboard"]
+    assert [row[0]["callback_data"] for row in rows[:-1]] == [
+        "mk:civic:overview",
+        "mk:trucks:overview",
+    ]
+    assert rows[-1][0]["callback_data"] == "hm:home"  # the chooser is escapable
     assert "No watches yet" in cards.market_watches_card([])[0]
 
 

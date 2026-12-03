@@ -11,6 +11,7 @@ import dataclasses
 import json
 import logging
 import time
+from datetime import datetime
 
 from telegram import BotCommand, Update
 from telegram.ext import (
@@ -126,7 +127,9 @@ class Bridge:
         )
 
     def _home_view(self) -> tuple[str, dict]:
-        return cards.home_card(self._market_items(), market.home_stats(self.conn))
+        return cards.home_card(
+            self._market_items(), market.home_stats(self.conn), datetime.now()
+        )
 
     def _shortlist_view(self) -> tuple[str, dict]:
         rows = [
@@ -148,7 +151,7 @@ class Bridge:
 
     def _watches_view(self) -> tuple[str, dict]:
         """One row per watch, counted the same way /market counts its pool."""
-        return cards.watches_card(self._market_items())
+        return cards.watches_card(self._market_items(), updated_at=datetime.now())
 
     async def _watches_callback(self, query) -> None:
         """`wk:home` - the dashboard, edited into whatever market page is open.
@@ -390,7 +393,7 @@ class Bridge:
         existing = {w.name for w in watches.list_watches(self.conn)}
         seed = urlseed.find_seed(text, existing)
         if seed is None:
-            await self._reply(context, cards.usage_card())
+            await self._reply(context, cards.usage_card(), cards.home_only())
             return
         self.pending_setup = seed
         card_text, markup = cards.setup_card(seed, seed.max_price, seed.max_miles)

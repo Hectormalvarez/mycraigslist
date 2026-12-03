@@ -2,10 +2,11 @@
 
 import asyncio
 import json
+from datetime import datetime
 
 from telegram.error import BadRequest
 
-from mcraigs.v2 import cards, live, market, store, watches
+from mcraigs.v2 import cards, live, market, store, urlseed, watches
 from mcraigs.v2 import settings as settings_mod
 from mcraigs.v2.telegram_ui import Bridge
 
@@ -285,6 +286,91 @@ def test_a_digest_row_opens_that_cars_card(tmp_path):
     missing = Query()
     asyncio.run(bridge._alert_callback(missing, "nope"))
     assert missing.answers == ["That car is no longer in the alert log."]
+
+
+# ---- timestamps, refresh, and no dead ends -------------------------------
+
+
+def test_every_dashboard_says_when_it_was_read(tmp_path):
+    bridge, conn, _ = make_bridge(tmp_path)
+    watches.upsert_watch(conn, "civic", "https://x.test/s?query=civic", 8000, 140000)
+    seed_listing(conn)
+    moment = datetime(2026, 12, 2, 23, 8)
+
+    home, _ = cards.home_card(bridge._market_items(), market.home_stats(conn), moment)
+    listing, _ = cards.watches_card(bridge._market_items(), updated_at=moment)
+    assert "as of 23:08" in home
+    assert "as of 23:08" in listing
+
+    # Market pages carry the same clock, on the counts line.
+    page, _ = cards.market_card(
+        "overview", market.page_data(conn, "overview", watch="civic")
+    )
+    assert "as of " in page.splitlines()[1]
+
+
+def test_the_dashboards_can_refresh_themselves(tmp_path):
+    bridge, conn, _ = make_bridge(tmp_path)
+    watches.upsert_watch(conn, "civic", "https://x.test/s?query=civic", 8000, 140000)
+    seed_listing(conn)
+    items = bridge._market_items()
+
+    _, home = cards.home_card(items, market.home_stats(conn))
+    assert "hm:home" in [b["callback_data"] for row in home["inline_keyboard"] for b in row]
+
+    _, listing = cards.watches_card(items)
+    callbacks = [b["callback_data"] for row in listing["inline_keyboard"] for b in row]
+    assert "wk:home" in callbacks and "hm:home" in callbacks
+
+    # A market page refreshes *itself*, not some other page.
+    for page in cards.MARKET_PAGES:
+        _, markup = cards.market_card(
+            page, market.page_data(conn, page, watch="civic")
+        )
+        callbacks = [b["callback_data"] for row in markup["inline_keyboard"] for b in row]
+        assert f"mk:civic:{page}" in callbacks
+        assert "wk:home" in callbacks and "hm:home" in callbacks
+
+
+def test_no_card_is_a_dead_end(tmp_path):
+    """Every screen carries at least one way out - the audit, not a spot check."""
+    bridge, conn, _ = make_bridge(tmp_path)
+    watches.upsert_watch(
+        conn, "civic", "https://x.test/s?query=honda+civic", 8000, 140000
+    )
+    seed_listing(conn)
+    items = bridge._market_items()
+    seed = urlseed.Seed(
+        url="https://x.test/s?query=civic",
+        query="civic",
+        owner_only=False,
+        suggested_name="civic",
+    )
+
+    screens = {
+        "home": cards.home_card(items, market.home_stats(conn)),
+        "watches": cards.watches_card(items),
+        "setup": cards.setup_card(seed, 8000, 140000),
+        "chooser": cards.market_watches_card(items),
+        "digest": cards.alert_digest_card(
+            [{"listing_id": "c1", "title": "2012 Honda Civic", "price": 6000}]
+        ),
+        "alert": cards.alert_card(store.get_listing(conn, "c1"), "civic"),
+        # Plain-text cards travel with their own button from the bridge.
+        "shortlist": (cards.shortlist_card([]), cards.home_only()),
+        "usage": (cards.usage_card(), cards.home_only()),
+        "car": cards.car_card(market.car_detail(conn, "c1", watch="civic"), "civic"),
+        "cars": cards.car_list_card(market.page_data(conn, "car", watch="civic")),
+    }
+    for page in cards.MARKET_PAGES:
+        screens[page] = cards.market_card(page, market.page_data(conn, page, watch="civic"))
+
+    nav = ("hm:", "wk:", "mk:", "cr:", "cc:")
+    for name, (_text, markup) in screens.items():
+        callbacks = [
+            b.get("callback_data", "") for row in markup["inline_keyboard"] for b in row
+        ]
+        assert any(cb.startswith(nav) for cb in callbacks), f"{name} is a dead end"
 
 
 def test_a_burst_of_alerts_renders_one_digest_card():

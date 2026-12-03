@@ -8,6 +8,7 @@ stays under Telegram's 64-byte limit by construction.
 from __future__ import annotations
 
 import html
+from datetime import datetime
 
 from mcraigs.v2 import market, store, watches
 from mcraigs.v2.urlseed import Seed, purveyor_from_url
@@ -62,6 +63,15 @@ def _decode(value: str) -> int | None:
 def home_only() -> dict:
     """The one button a plain-text card needs so it is never a dead end."""
     return {"inline_keyboard": [[{"text": "\U0001f3e0 Home", "callback_data": "hm:home"}]]}
+
+
+def _stamp(moment: datetime | None = None) -> str:
+    """When these numbers were read, in the bot's own (local) clock.
+
+    A dashboard without a clock lies by omission: the counts are a snapshot,
+    and nothing pushes a redraw when a poll lands.
+    """
+    return f"as of {(moment or datetime.now()).strftime('%H:%M')}"
 
 
 def setup_card(seed: Seed, max_price: int | None, max_miles: int | None) -> tuple[str, dict]:
@@ -125,12 +135,17 @@ def setup_card(seed: Seed, max_price: int | None, max_miles: int | None) -> tupl
                 {"text": "\U0001f50e Keywords", "callback_data": f"{prefix}:q:c"},
                 {"text": "\u270f\ufe0f Rename", "callback_data": f"{prefix}:rn"},
             ],
+            # A pasted URL you did not mean to paste needs a way out that does
+            # not involve creating a watch.
+            [{"text": "\U0001f3e0 Home", "callback_data": "hm:home"}],
         ]
     }
 
 
 def watches_card(
-    items: list[tuple[watches.Watch, dict]], next_poll_minutes: int | None = None
+    items: list[tuple[watches.Watch, dict]],
+    next_poll_minutes: int | None = None,
+    updated_at: datetime | None = None,
 ) -> tuple[str, dict]:
     """The /watches dashboard: budget, live counts, per-watch buttons."""
     count = len(items)
@@ -178,11 +193,20 @@ def watches_card(
         )
     if not items:
         lines.append("No watches yet - paste a Craigslist search URL to create one.")
+    lines.append(_stamp(updated_at))
+    # Both exits on every dashboard: home is where a search is chosen, refresh
+    # re-reads the counts this card can only show as they were when drawn.
+    rows.append(
+        [
+            {"text": "\U0001f3e0 Home", "callback_data": "hm:home"},
+            {"text": "\U0001f504 Refresh", "callback_data": "wk:home"},
+        ]
+    )
     return "\n".join(lines), {"inline_keyboard": rows}
 
 
 def home_card(
-    items: list[tuple[watches.Watch, dict]], stats: dict
+    items: list[tuple[watches.Watch, dict]], stats: dict, updated_at: datetime | None = None
 ) -> tuple[str, dict]:
     """The screen the bot opens on: what is being watched, and the ways in.
 
@@ -219,6 +243,7 @@ def home_card(
         )
     if not items:
         lines.append("No searches yet \u2014 paste a Craigslist search URL to start one.")
+    lines.append(_stamp(updated_at))
     rows: list[list[dict]] = []
     if len(items) == 1:
         name = items[0][0].name
@@ -245,6 +270,7 @@ def home_card(
         [
             {"text": "\U0001f4e1 Watches", "callback_data": "wk:home"},
             {"text": "\u2795 Add search", "callback_data": "hm:add"},
+            {"text": "\U0001f504 Refresh", "callback_data": "hm:home"},
         ]
     )
     return "\n".join(lines), {"inline_keyboard": rows}
@@ -434,11 +460,13 @@ def _nav(page: str, watch: str | None = None) -> dict:
         ]
     ]
     # Every page carries both exits: home is where a search is chosen, watches
-    # is where it is managed. Neither is a dead end for the other.
+    # is where it is managed. Neither is a dead end for the other. The third
+    # button re-renders *this* page, because a card is a snapshot.
     rows.append(
         [
             {"text": "\U0001f4e1 Watches", "callback_data": "wk:home"},
             {"text": "\U0001f3e0 Home", "callback_data": "hm:home"},
+            {"text": "\U0001f504", "callback_data": f"{prefix}:{page}"},
         ]
     )
     return {"inline_keyboard": rows}
@@ -486,6 +514,7 @@ def _header(page: str, data: dict) -> str:
         f"\U0001f4ca Market \u00b7 {_scope_label(cohort)}{listed} \u00b7 \u2264{cap}{miles}\n"
         f"{MARKET_TITLES[page]} \u00b7 {cohort.in_budget} in budget"
         f" \u00b7 {cohort.active} active \u00b7 {cohort.unique} unique"
+        f" \u00b7 {_stamp()}"
     )
     notes: list[str] = []
     if search.get("paused"):
@@ -555,7 +584,9 @@ def market_years(data: dict) -> tuple[str, dict]:
 
 
 def market_empty(data: dict) -> tuple[str, dict]:
+    """An empty pool, on the page you asked for - not always page 1."""
     cohort = data["cohort"]
+    page = data.get("page", "overview")
     if cohort.watch_name:
         return (
             f"\U0001f4ca {_scope_label(cohort)} \u00b7 no results yet\n"
@@ -563,13 +594,13 @@ def market_empty(data: dict) -> tuple[str, dict]:
             f" \u00b7 {cohort.in_budget} in budget.\n"
             "The first poll runs within a minute; a few minutes after that there"
             " is a market.",
-            _nav("overview", cohort.watch_name),
+            _nav(page, cohort.watch_name),
         )
     return (
         "\U0001f4ca Not enough data yet\n"
         f"{cohort.active} active, {cohort.in_budget} in budget.\n"
         "Paste a search URL and let a few polls run.",
-        _nav("overview", cohort.watch_name),
+        _nav(page, cohort.watch_name),
     )
 
 
@@ -837,6 +868,7 @@ def market_watches_card(items: list[tuple[watches.Watch, dict]]) -> tuple[str, d
         )
     if not items:
         lines.append("No watches yet - paste a Craigslist search URL to create one.")
+    rows.append([{"text": "\U0001f3e0 Home", "callback_data": "hm:home"}])
     return "\n".join(lines), {"inline_keyboard": rows}
 
 
