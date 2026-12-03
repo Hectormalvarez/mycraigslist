@@ -66,12 +66,17 @@ def home_only() -> dict:
 
 
 def _stamp(moment: datetime | None = None) -> str:
-    """When these numbers were read, in the bot's own (local) clock.
+    """When these numbers were read, with the date and the bot's own zone.
 
     A dashboard without a clock lies by omission: the counts are a snapshot,
-    and nothing pushes a redraw when a poll lands.
+    and nothing pushes a redraw when a poll lands. The zone is printed because
+    "23:09" alone is not a fact - the container runs America/Chicago, so this
+    reads CST or CDT depending on the season, and says which.
     """
-    return f"as of {(moment or datetime.now()).strftime('%H:%M')}"
+    now = moment or datetime.now()
+    # Always the bot's own zone: a UTC moment handed in here must not render as
+    # UTC, or two cards on one screen would disagree about when "now" is.
+    return f"as of {now.astimezone().strftime('%Y-%m-%d %H:%M %Z')}"
 
 
 def setup_card(seed: Seed, max_price: int | None, max_miles: int | None) -> tuple[str, dict]:

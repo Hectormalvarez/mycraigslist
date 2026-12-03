@@ -2,7 +2,9 @@
 
 import asyncio
 import json
-from datetime import datetime
+import time
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 
 from telegram.error import BadRequest
 
@@ -291,22 +293,37 @@ def test_a_digest_row_opens_that_cars_card(tmp_path):
 # ---- timestamps, refresh, and no dead ends -------------------------------
 
 
-def test_every_dashboard_says_when_it_was_read(tmp_path):
+def test_every_dashboard_says_when_it_was_read(tmp_path, monkeypatch):
     bridge, conn, _ = make_bridge(tmp_path)
     watches.upsert_watch(conn, "civic", "https://x.test/s?query=civic", 8000, 140000)
     seed_listing(conn)
-    moment = datetime(2026, 12, 2, 23, 8)
 
-    home, _ = cards.home_card(bridge._market_items(), market.home_stats(conn), moment)
-    listing, _ = cards.watches_card(bridge._market_items(), updated_at=moment)
-    assert "as of 23:08" in home
-    assert "as of 23:08" in listing
+    # Pinned to the zone the bot actually runs in, so the assertion is the same
+    # on any machine and the zone name is part of what is being checked.
+    monkeypatch.setenv("TZ", "America/Chicago")
+    time.tzset()
+    try:
+        moment = datetime(2026, 12, 2, 23, 8, tzinfo=ZoneInfo("America/Chicago"))
+        home, _ = cards.home_card(
+            bridge._market_items(), market.home_stats(conn), moment
+        )
+        listing, _ = cards.watches_card(bridge._market_items(), updated_at=moment)
+        assert "as of 2026-12-02 23:08 CST" in home
+        assert "as of 2026-12-02 23:08 CST" in listing
 
-    # Market pages carry the same clock, on the counts line.
-    page, _ = cards.market_card(
-        "overview", market.page_data(conn, "overview", watch="civic")
-    )
-    assert "as of " in page.splitlines()[1]
+        # Market pages carry the same clock, on the counts line.
+        page, _ = cards.market_card(
+            "overview", market.page_data(conn, "overview", watch="civic")
+        )
+        assert "as of " in page.splitlines()[1]
+
+        # A UTC moment renders in Central too - and daylight time says CDT.
+        assert cards._stamp(moment).endswith("CST")
+        summer = datetime(2026, 7, 2, 23, 8, tzinfo=timezone.utc)
+        assert cards._stamp(summer) == "as of 2026-07-02 18:08 CDT"
+    finally:
+        monkeypatch.undo()
+        time.tzset()
 
 
 def test_the_dashboards_can_refresh_themselves(tmp_path):
