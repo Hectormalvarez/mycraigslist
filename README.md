@@ -30,6 +30,9 @@ search configuration lives in any file.
 - **Alert cards** — photo (when Craigslist allows hotlinking), price, miles,
   `📉` drop badge, watch label; buttons: Open · Shortlist · Hide.
 - **`/watches`** — live dashboard: budgets, seen counts, Pause / Edit Limits / Drop.
+- **`/market`** — the pool right now: price bands, model years, makes, days
+  listed, and cars priced 10-35% under their comparables. Inline buttons page
+  through; every page shows what it excluded (over budget, duplicates, bait).
 - **`/shortlist`** — your saved cars.
 - **Price drops** — a seller cut that stays inside a watch's budget pages you
   once per distinct price, with the drop badge.
@@ -52,6 +55,14 @@ and a watch that suddenly returns 0 results pages you a one-time canary.
 Or plain SQL: `sqlite3 data/cars.db`. Useful tables: `listings` (canonical
 cars + triage status), `listing_snapshots` (price history), `watches`,
 `watch_hits` (many-to-many), `poll_health` (14-day poll history).
+
+Each enriched listing also carries everything its detail page exposed, so the
+store is worth more than the alerts: `attrs` (JSON of every structured field -
+`auto_miles`, `condition`, `auto_title_status`, `auto_bodytype`, `makemodel`...),
+`category` (the watch's Craigslist `cat`, so one database can hold several
+categories), `title_status`, `posted_at`/`updated_at`, and `detail_gz` (the
+gzipped page, first-write-wins, so a better parser can be re-run on old pages).
+
 
 ## Running in Docker
 
