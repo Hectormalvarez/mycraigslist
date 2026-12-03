@@ -9,6 +9,8 @@ from mcraigs.v2 import store, telegram_ui, watches
 from mcraigs.v2.manager import WatchManager
 from mcraigs.v2.settings import load_settings
 
+log = logging.getLogger(__name__)
+
 
 def run(settings_path: str | None = None) -> None:
     logging.basicConfig(
@@ -39,11 +41,16 @@ def run(settings_path: str | None = None) -> None:
         bot = holder["app"].bot
         chat_id = int(settings.chat_id)
         if photo_url:
-            await bot.send_photo(
-                chat_id=chat_id, photo=photo_url, caption=text, reply_markup=markup
-            )
-        else:
-            await bot.send_message(chat_id=chat_id, text=text, reply_markup=markup)
+            try:
+                await bot.send_photo(
+                    chat_id=chat_id, photo=photo_url, caption=text, reply_markup=markup
+                )
+                return
+            except Exception:  # noqa: BLE001 - craigslist blocks hotlinking:
+                # Telegram's servers cannot fetch the image; the card still
+                # matters more than the picture, so fall through to text.
+                log.warning("photo send failed; falling back to text card")
+        await bot.send_message(chat_id=chat_id, text=text, reply_markup=markup)
 
     manager = WatchManager(settings, conn, send)
 

@@ -117,9 +117,9 @@ def alert_card(listing: dict, watch_name: str, prev_price: int | None = None) ->
     title = html.escape((listing.get("title") or "Untitled listing")[:200])
     price = listing.get("price")
     line = (
-        f"\U0001f697 **{title} \u2014 ${price:,}**"
+        f"\U0001f697 {title} \u2014 ${price:,}"
         if price
-        else f"\U0001f697 **{title}**"
+        else f"\U0001f697 {title}"
     )
     miles = listing.get("miles")
     facts = [f"{miles:,} mi" if miles else "mileage n/a"]
