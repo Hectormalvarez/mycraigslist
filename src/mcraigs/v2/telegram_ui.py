@@ -133,8 +133,10 @@ class Bridge:
         if message is not None:
             try:
                 await message.delete()
-            except Exception:  # noqa: BLE001 - too old, or Telegram said no
-                log.debug("could not delete the incoming message", exc_info=True)
+            except Exception as exc:  # noqa: BLE001 - too old, or Telegram said no
+                # Not debug: a bubble that will not go away is something the
+                # owner can see and the log should be able to explain.
+                log.warning("could not delete the owner's message: %s", exc)
 
     async def _on_error(self, update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
         """A handler that blows up must say so in the log, with a traceback."""
