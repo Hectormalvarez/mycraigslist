@@ -444,3 +444,40 @@ def test_unknown_page_falls_back_to_overview(conn):
     text, _ = cards.market_card("nonsense", market.page_data(conn, "overview", now=NOW))
     assert "Overview" in text
 
+
+def test_header_names_the_scoped_search_with_matching_counts(conn):
+    add(conn, "c1", "2012 Honda Civic", 6000, year=2012, miles=100000)
+    add(conn, "c2", "2013 Honda Civic", 7000, year=2013, miles=100000)
+    watch(
+        conn,
+        "civic",
+        12000,
+        url="https://austin.craigslist.org/search/cta?query=honda+civic",
+    )
+    hit(conn, "c1", "civic")
+    hit(conn, "c2", "civic")
+
+    text, _ = cards.market_card(
+        "overview", market.page_data(conn, "overview", now=NOW, watch="civic")
+    )
+    assert "honda civic" in text
+    assert "all searches" not in text
+    assert "2 in budget" in text and "2 active" in text and "2 unique" in text
+
+
+def test_header_escapes_a_search_query_that_looks_like_html(conn):
+    add(conn, "c1", "2012 Honda Civic", 6000, year=2012, miles=100000)
+    watch(
+        conn,
+        "civic",
+        12000,
+        url="https://austin.craigslist.org/search/cta?query=civic+%26+accord",
+    )
+    hit(conn, "c1", "civic")
+
+    text, _ = cards.market_card(
+        "overview", market.page_data(conn, "overview", now=NOW, watch="civic")
+    )
+    assert "&amp;" in text
+    assert "&" not in text.replace("&amp;", "")
+

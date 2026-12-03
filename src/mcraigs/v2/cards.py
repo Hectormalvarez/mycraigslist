@@ -288,12 +288,19 @@ def _nav(page: str) -> dict:
     }
 
 
+def _scope_label(cohort) -> str:
+    """Which search this page covers; escaped because the header is HTML."""
+    label = cohort.query or cohort.watch_name or "all searches"
+    return html.escape(label[:18])
+
+
 def _header(page: str, data: dict) -> str:
     cohort = data["cohort"]
     cap = _k(cohort.max_price) if cohort.max_price else "any price"
     return (
-        f"\U0001f4ca Market \u00b7 {MARKET_TITLES[page]} \u00b7 \u2264{cap}\n"
-        f"{cohort.in_budget} in budget \u00b7 {cohort.unique} unique"
+        f"\U0001f4ca Market \u00b7 {_scope_label(cohort)} \u00b7 \u2264{cap}\n"
+        f"{MARKET_TITLES[page]} \u00b7 {cohort.in_budget} in budget"
+        f" \u00b7 {cohort.active} active \u00b7 {cohort.unique} unique"
     )
 
 
