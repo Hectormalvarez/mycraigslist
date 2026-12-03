@@ -14,6 +14,9 @@ from dataclasses import dataclass
 from mcraigs.v2 import store
 
 MAX_WATCHES = 5  # politeness cap: each watch costs ~64 list fetches/day at 10m cadence
+# Every button encodes the name (st:/wk:/mk:); 32 chars keeps the longest
+# payload - st:<name>:<price>:<miles>:p:c - inside Telegram's 64-byte cap.
+MAX_NAME_CHARS = 32
 WATCH_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 
 
@@ -45,6 +48,10 @@ def validate_name(name: str) -> str:
     name = name.strip().lower().replace(" ", "-")
     if not WATCH_NAME_RE.match(name):
         raise ValueError(f"name {name!r} must be lowercase letters, digits, dashes")
+    if len(name) > MAX_NAME_CHARS:
+        raise ValueError(
+            f"name {name!r} is too long (max {MAX_NAME_CHARS} chars)"
+        )
     return name
 
 

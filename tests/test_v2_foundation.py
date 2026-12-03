@@ -149,6 +149,13 @@ def test_watch_cap_enforced(tmp_path) -> None:
     assert watches.upsert_watch(conn, "w4", "https://x.test/new", None, None) is False
 
 
+def test_watch_name_length_is_capped_for_callback_data() -> None:
+    longest = "a" * watches.MAX_NAME_CHARS
+    assert watches.validate_name(longest) == longest
+    with pytest.raises(ValueError, match="too long"):
+        watches.validate_name("a" * (watches.MAX_NAME_CHARS + 1))
+
+
 def test_watch_hits_are_many_to_many(tmp_path) -> None:
     conn = store.connect(tmp_path / "cars.db")
     store.upsert_listings(conn, [row("A"), row("B")])
