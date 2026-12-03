@@ -367,6 +367,15 @@ def market_years(data: dict) -> tuple[str, dict]:
 
 def market_empty(data: dict) -> tuple[str, dict]:
     cohort = data["cohort"]
+    if cohort.watch_name:
+        return (
+            f"\U0001f4ca {_scope_label(cohort)} \u00b7 no results yet\n"
+            f"{cohort.tracked} seen \u00b7 {cohort.active} active"
+            f" \u00b7 {cohort.in_budget} in budget.\n"
+            "The first poll runs within a minute; a few minutes after that there"
+            " is a market.",
+            _nav("overview", cohort.watch_name),
+        )
     return (
         "\U0001f4ca Not enough data yet\n"
         f"{cohort.active} active, {cohort.in_budget} in budget.\n"

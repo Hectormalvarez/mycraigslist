@@ -439,6 +439,21 @@ def test_empty_pool_gets_a_sentence_not_a_crash(tmp_path):
     assert markup["inline_keyboard"]
 
 
+def test_an_empty_search_names_itself_and_keeps_its_scope(conn):
+    watch(
+        conn,
+        "civic",
+        12000,
+        url="https://austin.craigslist.org/search/cta?query=honda+civic",
+    )
+    text, markup = cards.market_card(
+        "overview", market.page_data(conn, "overview", now=NOW, watch="civic")
+    )
+    assert "no results yet" in text and "honda civic" in text
+    assert "Not enough data yet" not in text
+    assert markup["inline_keyboard"][0][1]["callback_data"] == "mk:civic:overview"
+
+
 def test_unknown_page_falls_back_to_overview(conn):
     fleet(conn)
     text, _ = cards.market_card("nonsense", market.page_data(conn, "overview", now=NOW))
