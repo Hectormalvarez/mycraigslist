@@ -151,3 +151,25 @@ _Superseded 2026-12-01 — kept for the record; see Sprint 6._
 4. photo availability is partial — detail HTML retention began 2026-11-30, so the pre-existing pool is mostly photo-less; cards degrade to text per AC4
 5. parked features (scoring, digest, text explorer) — explicitly out of scope in US-007R; they return as stories, not silently
 
+## Sprint 7 — US-010 capture contract + `/market` (owner directive: "collect all the data… a craigslist market tracker and targeter")
+
+**Status: SHIPPED and deployed (2026-12-03).** Capture fix live on usrv-01 (first enriched row verified: a 2002 Mercedes C320 with 10 attribute fields, title status, posted date and a 7,188-byte gzipped page). `/market` deployed; all six pages validated against Telegram's parser via a real `editMessageText` sweep. Owner confirmation of the `/market` pages in chat is pending. 101 tests green. Story: `docs/stories/US-010.md`. Architecture: ADR-009 (accepted).
+
+### Milestones (one commit per milestone, tests included)
+
+- [x] M1 capture: `parse_attrs` (every `div.attr` → JSON, `makemodel` from `important`), `store.update_detail` (miles/seller/title-status/dates/attrs/gzip, COALESCE + first-write-wins), `category` stamped from the watch URL, `DetailResult.html` carried through — (`0105ff7`) — ~3h
+- [x] M2 market analysis: cohort ladder (tracked → active 48h → in budget → deduped) with every drop-out counted, price/year/make/age profiles, comparator ladder with suppression and guards — (`0029b63`) — ~3h
+- [x] M3 rendering + wiring: six `<pre>` pages at ~34 chars, inline nav (`mk:<page>`), `/market` command + `setMyCommands`, HTML parse mode confined to this surface — (`0029b63`) — ~2h
+- [x] M4 validation: rendered all six pages against a pulled read-only snapshot before deploy; found the Value page promoting $650 wrecks and bait, then added the known-mileage/price-floor/red-flag/10–35% band guards — (`0029b63`) — ~1h
+- [x] M5 deploy: pushed, rebuilt the container on usrv-01, verified capture end-to-end on a live listing — (`0105ff7`) — ~30m
+- [x] M6 delivery fix: a `<2k` band label was parsed as an opening tag by Telegram, silently rejecting every `/market` send; now `≤2k`, with a no-stray-`<` regression test across all pages — (`4c38db7`) — ~1h
+- [x] M7 docs: README capture columns + `/market`, backlog of next steps, ADR-009, US-010, this ledger — (`29f5102`, `7a77c34`, this commit) — ~1h
+
+### Sprint 7 risks
+
+1. **Found:** Telegram HTML strictness silently rejected every `/market` delivery — offline rendering tests cannot catch it; the fix landed a whole-class regression test *and* an API-level sweep of all six pages.
+2. **Found:** value detection promoted wrecks and down-payment bait as "87% off" on the first real run — the guards are now pinned by tests (bait band, price floor, unknown mileage, salvage/dead titles).
+3. **Open:** `/market` only sees enriched rows — 265 in-budget cars still lack mileage, so Value draws from a subset; the backfill script is listed in `tasks/backlog.md`.
+4. **Open:** segment medians can be polluted by bait listings (a $3k median for 2017 Traverses), producing a plausible-looking pick; comp hygiene is the next quality item.
+5. **Politeness unchanged:** no new request volume was introduced — the capture fix stores what the existing 10/cycle detail fetches already returned.
+
