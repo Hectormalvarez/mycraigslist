@@ -1,0 +1,166 @@
+"""US-007R M3: async scraper — retries, photos, guard caps, cadence math, canary."""
+
+import asyncio
+import random
+
+import httpx
+import pytest
+
+from mcraigs.parser import ListingRow
+from mcraigs.v2 import scraper, store, watches
+
+
+def listing(listing_id, price, url=None):
+    return ListingRow(
+        listing_id=listing_id,
+        title=f"2015 car {listing_id}",
+        url=url or f"https://x.test/view/d/a/{listing_id}",
+        price=price,
+        location="oakland",
+        year=2015,
+    )
+
+
+def client_with(handler):
+    return httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+
+DETAIL_HTML = (
+    "<html><head><title>2015 car for sale by owner - Oakland</title>"
+    '<meta property="og:image" content="https://img.test/og.jpg"></head>'
+    "<body>odometer: 96,000 title status: clean"
+    '<span class="price">$5,000</span></body></html>'
+)
+
+
+async def no_sleep(_seconds):
+    return None
+
+
+def test_fetch_success_and_permanent_404():
+    async def run():
+        client = client_with(lambda request: httpx.Response(200, text="<html>ok</html>"))
+        result = await scraper.fetch(client, "https://x.test/ok", sleep=no_sleep)
+        assert result.status_code == 200
+        assert result.sha256 == scraper.content_hash("<html>ok</html>")
+
+        gone = client_with(lambda request: httpx.Response(404, text="nope"))
+        with pytest.raises(scraper.FetchError) as excinfo:
+            await scraper.fetch(gone, "https://x.test/gone", sleep=no_sleep)
+        assert excinfo.value.status == 404
+
+    asyncio.run(run())
+
+
+def test_fetch_retries_transient_then_succeeds():
+    calls = {"n": 0}
+
+    def handler(request):
+        calls["n"] += 1
+        return httpx.Response(429 if calls["n"] < 3 else 200, text="ok")
+
+    async def run():
+        result = await scraper.fetch(
+            client_with(handler), "https://x.test/r", sleep=no_sleep
+        )
+        assert result.status_code == 200
+        assert calls["n"] == 3
+
+    asyncio.run(run())
+
+
+def test_photo_extraction_og_then_gallery_then_none():
+    assert scraper.extract_photo_url(DETAIL_HTML) == "https://img.test/og.jpg"
+    gallery = (
+        '<html><body><div class="gallery">'
+        '<img src="https://img.test/g.jpg"></div></body></html>'
+    )
+    assert scraper.extract_photo_url(gallery) == "https://img.test/g.jpg"
+    assert scraper.extract_photo_url("<html><body>plain</body></html>") is None
+
+
+def test_guard_filters_bait_and_over_budget_before_fetching():
+    rows = [listing("BAIT", 900), listing("OK", 5000), listing("RICH", 20000)]
+    candidates, skipped = scraper.detail_candidates(
+        rows, min_price=1500, max_price=9500
+    )
+    assert [r.listing_id for r in candidates] == ["OK"]
+    assert skipped == 0
+
+
+def test_guard_caps_detail_fetches():
+    rows = [listing(f"L{i}", 5000) for i in range(15)]
+    candidates, skipped = scraper.detail_candidates(
+        rows, min_price=1500, max_price=9500
+    )
+    assert len(candidates) == scraper.MAX_DETAIL_FETCHES
+    assert skipped == 5
+
+
+def test_ensure_details_parses_and_captures_photo():
+    fetched = []
+
+    async def fake_fetch(client, url, **kwargs):
+        fetched.append(url)
+        return scraper.FetchResult(
+            url=url, status_code=200, html=DETAIL_HTML, sha256="x", elapsed_ms=0
+        )
+
+    async def run():
+        results = await scraper.ensure_details(
+            None,
+            [listing("A", 5000), listing("BAIT", 900)],
+            min_price=1500,
+            max_price=9500,
+            fetch_fn=fake_fetch,
+        )
+        assert [r.listing_id for r in results] == ["A"]
+        assert results[0].info.miles == 96000
+        assert results[0].info.seller_type == "owner"
+        assert results[0].photo_url == "https://img.test/og.jpg"
+        assert fetched == ["https://x.test/view/d/a/A"]  # bait never fetched
+
+    asyncio.run(run())
+
+
+def test_ensure_details_skips_fetch_failures():
+    async def failing_fetch(client, url, **kwargs):
+        raise scraper.FetchError("boom")
+
+    async def run():
+        results = await scraper.ensure_details(
+            None,
+            [listing("A", 5000)],
+            min_price=1500,
+            max_price=9500,
+            fetch_fn=failing_fetch,
+        )
+        assert results == []
+
+    asyncio.run(run())
+
+
+def test_cadence_is_ten_plus_minus_two_minutes():
+    rng = random.Random(1)
+    waits = [scraper.next_wait_seconds(rng) for _ in range(200)]
+    assert all(480 <= w <= 720 for w in waits)
+
+
+def test_stagger_offsets_spread_the_watches():
+    offsets = scraper.stagger_offsets(5, random.Random(1))
+    assert len(offsets) == 5
+    assert offsets == sorted(offsets)
+    assert len(set(offsets)) == 5
+    assert all(b - a >= 100 for a, b in zip(offsets, offsets[1:]))
+
+
+def test_zero_result_canary_fires_once(tmp_path):
+    conn = store.connect(tmp_path / "cars.db")
+    assert watches.should_fire_zero_canary(conn, "civic", 0) is False  # no history
+    watches.record_health(conn, "civic", ok=True, result_count=12)
+    assert watches.should_fire_zero_canary(conn, "civic", 0) is True  # sudden zero
+    watches.record_health(
+        conn, "civic", ok=True, result_count=0, note="zero-result canary"
+    )
+    assert watches.should_fire_zero_canary(conn, "civic", 0) is False  # deduped
+    assert watches.should_fire_zero_canary(conn, "civic", 5) is False  # nonzero: nothing

@@ -1,0 +1,187 @@
+"""v2 scraper: async fetching, photo extraction, politeness guards (ADR-008).
+
+Async twin of v1's poller with the same proven retry semantics: 404/410 are
+permanent, 403/429/5xx and network errors retry with exponential backoff.
+The guard caps detail fetches per watch cycle and drops down-payment bait
+(`min_price`) before any detail page is opened.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import random
+import time
+from dataclasses import dataclass
+
+import httpx
+from bs4 import BeautifulSoup
+
+from mcraigs.parser import DetailInfo, ListingRow, parse_detail_page
+
+BROWSER_UA = (
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+PERMANENT_ERRORS = (404, 410)
+
+POLL_MINUTES = 10  # per-watch cadence (the owner's spec)
+JITTER_MINUTES = 2  # 10m ± 2m
+STAGGER_GAP_SECONDS = 120  # first-cycle offsets: one watch every 2 minutes
+MAX_DETAIL_FETCHES = 10  # detail pages per watch cycle (politeness cap)
+
+
+class FetchError(Exception):
+    """Raised when a page cannot be fetched after retries or is permanently gone."""
+
+    def __init__(self, message: str, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status  # 404/410 when permanent, else None
+
+
+@dataclass(frozen=True)
+class FetchResult:
+    url: str
+    status_code: int
+    html: str
+    sha256: str
+    elapsed_ms: int
+
+
+def content_hash(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def make_client() -> httpx.AsyncClient:
+    return httpx.AsyncClient(
+        headers={"User-Agent": BROWSER_UA},
+        timeout=httpx.Timeout(30.0),
+        follow_redirects=True,
+    )
+
+
+async def fetch(
+    client: httpx.AsyncClient,
+    url: str,
+    *,
+    max_attempts: int = 3,
+    base_delay: float = 2.0,
+    sleep=asyncio.sleep,
+    rng: random.Random | None = None,
+) -> FetchResult:
+    """Fetch a URL with polite retries; 404/410 raise immediately."""
+    rng = rng or random.Random()
+    started = time.monotonic()
+    last_error: Exception | None = None
+
+    for attempt in range(max_attempts):
+        if attempt:
+            delay = base_delay * (2 ** (attempt - 1)) + rng.uniform(0, 1)
+            await sleep(delay)
+        try:
+            response = await client.get(url)
+        except httpx.HTTPError as exc:  # network errors are transient
+            last_error = exc
+            continue
+
+        if response.status_code in PERMANENT_ERRORS:
+            raise FetchError(
+                f"{response.status_code} for {url} - not retrying",
+                status=response.status_code,
+            )
+        if response.status_code in (403, 429) or response.status_code >= 500:
+            last_error = FetchError(f"{response.status_code} for {url}")
+            continue
+        return FetchResult(
+            url=url,
+            status_code=response.status_code,
+            html=response.text,
+            sha256=content_hash(response.text),
+            elapsed_ms=int((time.monotonic() - started) * 1000),
+        )
+
+    raise FetchError(f"giving up on {url} after {max_attempts} attempts: {last_error}")
+
+
+def extract_photo_url(html: str) -> str | None:
+    """Primary car photo: og:image, else the first absolute gallery thumbnail."""
+    soup = BeautifulSoup(html, "html.parser")
+    og = soup.find("meta", attrs={"property": "og:image"})
+    if og is not None and og.get("content"):
+        return og["content"].strip()
+    for img in soup.select(".gallery img, #thumbs img"):
+        src = (img.get("src") or "").strip()
+        if src.startswith("http"):
+            return src
+    return None
+
+
+@dataclass(frozen=True)
+class DetailResult:
+    """One detail-page read: the facts plus the photo for the alert card."""
+
+    listing_id: str
+    info: DetailInfo
+    photo_url: str | None
+
+
+def detail_candidates(
+    rows: list[ListingRow],
+    *,
+    min_price: int,
+    max_price: int | None,
+    cap: int = MAX_DETAIL_FETCHES,
+) -> tuple[list[ListingRow], int]:
+    """Rows worth a detail fetch: priced, above the bait floor, in budget.
+
+    Returns (candidates capped at `cap`, count of row-skipped-by-cap).
+    """
+    eligible = [
+        row
+        for row in rows
+        if row.price is not None
+        and row.price >= min_price
+        and (max_price is None or row.price <= max_price)
+    ]
+    return eligible[:cap], max(0, len(eligible) - cap)
+
+
+async def ensure_details(
+    client: httpx.AsyncClient,
+    rows: list[ListingRow],
+    *,
+    min_price: int,
+    max_price: int | None,
+    cap: int = MAX_DETAIL_FETCHES,
+    fetch_fn=fetch,
+) -> list[DetailResult]:
+    """Fetch details for the guard-approved rows; failures skip, never crash."""
+    candidates, _ = detail_candidates(
+        rows, min_price=min_price, max_price=max_price, cap=cap
+    )
+    results: list[DetailResult] = []
+    for row in candidates:
+        try:
+            fetched = await fetch_fn(client, row.url)
+        except FetchError:
+            continue  # miles stay unknown; the card still goes out (v1 rule)
+        results.append(
+            DetailResult(
+                listing_id=row.listing_id,
+                info=parse_detail_page(fetched.html),
+                photo_url=extract_photo_url(fetched.html),
+            )
+        )
+    return results
+
+
+def next_wait_seconds(rng: random.Random) -> float:
+    """Per-watch cadence: 10m ± 2m jittered (480-720 seconds)."""
+    return rng.uniform(
+        (POLL_MINUTES - JITTER_MINUTES) * 60, (POLL_MINUTES + JITTER_MINUTES) * 60
+    )
+
+
+def stagger_offsets(n: int, rng: random.Random) -> list[float]:
+    """First-cycle sleep offsets so N watches ramp in instead of bursting."""
+    return [i * STAGGER_GAP_SECONDS + rng.uniform(0, 15) for i in range(n)]

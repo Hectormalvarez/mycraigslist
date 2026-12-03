@@ -182,3 +182,30 @@ def prune_health(conn: sqlite3.Connection, keep_days: int = 14) -> int:
     )
     conn.commit()
     return cursor.rowcount
+
+
+CANARY_WINDOW_HOURS = 24
+CANARY_ROWS = 30
+
+
+def should_fire_zero_canary(
+    conn: sqlite3.Connection, watch_name: str, result_count: int
+) -> bool:
+    """A watch that normally returns results suddenly hitting 0 fires once.
+
+    True when this poll returned 0, recent polls (same watch, last 24h) saw
+    results, and no canary has fired inside that window. The caller records
+    the firing via `record_health(..., note="zero-result canary")` so the
+    history self-documents and the once-only rule needs no extra state.
+    """
+    if result_count != 0:
+        return False
+    recent = conn.execute(
+        "SELECT result_count, note FROM poll_health WHERE watch_name = ?"
+        " AND ts >= datetime('now', ?) ORDER BY id DESC LIMIT ?",
+        (watch_name, f'-{CANARY_WINDOW_HOURS} hours', CANARY_ROWS),
+    ).fetchall()
+    if any(row["note"] == "zero-result canary" for row in recent):
+        return False
+    return any(row["result_count"] > 0 for row in recent)
+
