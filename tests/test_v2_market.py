@@ -497,7 +497,8 @@ def test_scoped_nav_callbacks_carry_the_watch(conn):
             for button in row
             if "callback_data" in button
         ]
-        assert callbacks and all(cb.startswith("mk:civic:") for cb in callbacks)
+        pages = [cb for cb in callbacks if cb != "mk:home"]
+        assert pages and all(cb.startswith("mk:civic:") for cb in pages)
         assert all(len(cb.encode("utf-8")) <= 64 for cb in callbacks)
 
 
@@ -515,4 +516,22 @@ def test_nav_callbacks_fit_even_for_a_long_watch_name(conn):
             for button in row:
                 data = button.get("callback_data")
                 assert data is None or len(data.encode("utf-8")) <= 64
+
+
+def test_scoped_pages_offer_a_way_back_to_the_chooser(conn):
+    add(conn, "c1", "2012 Honda Civic", 6000, year=2012, miles=100000)
+    watch(conn, "civic", 12000)
+    hit(conn, "c1", "civic")
+
+    _, scoped = cards.market_card(
+        "overview", market.page_data(conn, "overview", now=NOW, watch="civic")
+    )
+    assert scoped["inline_keyboard"][-1][0]["callback_data"] == "mk:home"
+
+    _, unscoped = cards.market_card("overview", market.page_data(conn, "overview", now=NOW))
+    assert all(
+        button.get("callback_data") != "mk:home"
+        for row in unscoped["inline_keyboard"]
+        for button in row
+    )
 

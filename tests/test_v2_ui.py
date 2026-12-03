@@ -4,7 +4,7 @@ import pytest
 
 from mcraigs.v2 import cards, store, urlseed, watches
 from mcraigs.v2 import settings as settings_mod
-from mcraigs.v2.telegram_ui import Bridge
+from mcraigs.v2.telegram_ui import Bridge, market_target
 
 
 def test_urlseed_strips_budget_params_keeps_the_rest():
@@ -218,6 +218,27 @@ def test_shortlist_and_usage_cards():
     )
     assert "Civic" in text and "$9,000" in text
     assert "pasted Craigslist" in cards.usage_card()
+
+
+def test_market_target_routes_legacy_scoped_and_home_callbacks():
+    assert market_target(["home"], "civic") == (None, None)
+    assert market_target([], None) == (None, None)
+    assert market_target(["overview"], "civic") == ("civic", "overview")
+    assert market_target(["overview"], None) == (None, "overview")  # pre-scope message
+    assert market_target(["civic", "price"], None) == ("civic", "price")
+    assert market_target(["civic", "nonsense"], None) == ("civic", "overview")
+    assert market_target(["home", "overview"], None) == ("home", "overview")
+
+
+def test_market_scope_needs_exactly_one_watch(tmp_path):
+    s = settings_mod.load_settings(write_settings(tmp_path, MINIMAL))
+    conn = store.connect(tmp_path / "cars.db")
+    bridge = Bridge(s, conn)
+    assert bridge._market_scope() is None  # no watches: fall back to the pool
+    watches.upsert_watch(conn, "civic", "https://x.test/c", 12000, 140000)
+    assert bridge._market_scope() == "civic"
+    watches.upsert_watch(conn, "trucks", "https://x.test/t", 20000, None)
+    assert bridge._market_scope() is None  # ambiguous: the chooser decides
 
 
 def test_bridge_wires_offline(tmp_path):

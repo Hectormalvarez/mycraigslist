@@ -285,18 +285,21 @@ def _nav(page: str, watch: str | None = None) -> dict:
     previous = MARKET_PAGES[(index - 1) % len(MARKET_PAGES)]
     following = MARKET_PAGES[(index + 1) % len(MARKET_PAGES)]
     prefix = f"mk:{watch}" if watch else "mk"
-    return {
-        "inline_keyboard": [
-            [
-                {"text": "\u25c0", "callback_data": f"{prefix}:{previous}"},
-                {
-                    "text": f"{index + 1}/{len(MARKET_PAGES)} \u00b7 {MARKET_TITLES[page]}",
-                    "callback_data": f"{prefix}:overview",
-                },
-                {"text": "\u25b6", "callback_data": f"{prefix}:{following}"},
-            ]
+    rows = [
+        [
+            {"text": "\u25c0", "callback_data": f"{prefix}:{previous}"},
+            {
+                "text": f"{index + 1}/{len(MARKET_PAGES)} \u00b7 {MARKET_TITLES[page]}",
+                "callback_data": f"{prefix}:overview",
+            },
+            {"text": "\u25b6", "callback_data": f"{prefix}:{following}"},
         ]
-    }
+    ]
+    if watch:  # a scoped page is a dead end without a way back to the chooser
+        rows.append(
+            [{"text": "\U0001f504 Switch search", "callback_data": "mk:home"}]
+        )
+    return {"inline_keyboard": rows}
 
 
 def _scope_label(cohort) -> str:

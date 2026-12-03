@@ -26,6 +26,24 @@ from mcraigs.v2.settings import Settings
 log = logging.getLogger(__name__)
 
 
+def market_target(args: list[str], scope: str | None) -> tuple[str | None, str | None]:
+    """(watch, page) for an `mk:` callback; page None means "show the chooser".
+
+    Three shapes share the namespace: `mk:home` (chooser), `mk:<page>` from a
+    message sent before scoping (falls back to the sole watch, or the global
+    pool), and `mk:<watch>:<page>` from any scoped page.
+    """
+    if not args or (len(args) == 1 and args[0] == "home"):
+        return None, None
+    if len(args) >= 2:
+        scope, page = args[0], args[1]
+    else:
+        scope, page = scope, args[0]
+    if page not in cards.MARKET_PAGES:
+        page = "overview"
+    return scope, page
+
+
 class Bridge:
     """One owner chat, one connection, one pending flow slot at a time."""
 
@@ -108,25 +126,62 @@ class Bridge:
         await self._reply(context, cards.shortlist_card(rows))
 
     async def cmd_market(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        """/market - the dashboard's first page; the nav buttons page through."""
+        """/market - one search's pool, or the chooser when several exist."""
         if not self._is_owner(update):
             return
-        await self._send_market(context, "overview")
+        items = self._market_items()
+        if len(items) == 1:
+            await self._send_market(context, "overview", items[0][0].name)
+        elif items:
+            text, markup = cards.market_watches_card(items)
+            await self._reply(context, text, markup)
+        else:
+            # No watches yet: the unscoped pool is still the honest answer.
+            await self._send_market(context, "overview")
 
-    async def _send_market(self, context: ContextTypes.DEFAULT_TYPE, page: str) -> None:
-        data = market.page_data(self.conn, page)
+    def _market_items(self) -> list[tuple[watches.Watch, dict]]:
+        return [
+            (watch, market.watch_stats(self.conn, watch.name))
+            for watch in watches.list_watches(self.conn)
+        ]
+
+    def _market_scope(self) -> str | None:
+        """The one watch a legacy `mk:<page>` tap should land in, if any."""
+        items = self._market_items()
+        return items[0][0].name if len(items) == 1 else None
+
+    async def _send_market(
+        self, context: ContextTypes.DEFAULT_TYPE, page: str, watch: str | None = None
+    ) -> None:
+        data = market.page_data(self.conn, page, watch=watch)
         text, markup = cards.market_card(page, data)
         # /market is the only surface that sends HTML: its tables live in <pre>
         # blocks, and every dynamic string in them is escaped by cards.
         await self._reply(context, text, markup, parse_mode="HTML")
 
-    async def _market_callback(self, query, page: str) -> None:
-        data = market.page_data(self.conn, page)
+    async def _market_callback(self, query, args: list[str]) -> None:
+        watch, page = market_target(args, self._market_scope())
+        if page is None:
+            await self._show_market_chooser(query)
+            return
+        if watch is not None and watches.get_watch(self.conn, watch) is None:
+            await query.answer("That watch was dropped.")
+            await self._show_market_chooser(query)
+            return
+        data = market.page_data(self.conn, page, watch=watch)
         text, markup = cards.market_card(page, data)
         try:
             await query.edit_message_text(text, reply_markup=markup, parse_mode="HTML")
         except Exception:  # noqa: BLE001 - "message is not modified" is not an error
             log.debug("market page edit skipped", exc_info=True)
+        await query.answer()
+
+    async def _show_market_chooser(self, query) -> None:
+        text, markup = cards.market_watches_card(self._market_items())
+        try:
+            await query.edit_message_text(text, reply_markup=markup)
+        except Exception:  # noqa: BLE001 - "message is not modified" is not an error
+            log.debug("market chooser edit skipped", exc_info=True)
         await query.answer()
 
     async def on_text(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -170,8 +225,8 @@ class Bridge:
         try:
             if parts[0] == "st":
                 await self._setup_callback(query, parts)
-            elif parts[0] == "mk" and len(parts) == 2:
-                await self._market_callback(query, parts[1])
+            elif parts[0] == "mk":
+                await self._market_callback(query, parts[1:])
             elif parts[0] == "wk" and len(parts) == 3:
                 await self._watch_callback(query, parts[1], parts[2])
             elif parts[0] == "tg" and len(parts) == 3:
