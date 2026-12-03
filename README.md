@@ -29,10 +29,12 @@ search configuration lives in any file.
   stripped; your query and filters stay.
 - **Alert cards** — photo (when Craigslist allows hotlinking), price, miles,
   `📉` drop badge, watch label; buttons: Open · Shortlist · Hide.
-- **`/watches`** — live dashboard: budgets, seen counts, Pause / Edit Limits / Drop.
-- **`/market`** — the pool right now: price bands, model years, makes, days
-  listed, and cars priced 10-35% under their comparables. Inline buttons page
-  through; every page shows what it excluded (over budget, duplicates, bait).
+- **`/watches`** — live dashboard: per-search budgets, `seen` / `in budget` /
+  `active` counts, a `📊 Market` button, Pause / Edit Limits / Drop.
+- **`/market`** — one search's pool right now: price bands, model years, makes,
+  days listed, and cars priced 10-35% under their comparables. With several
+  watches it opens a chooser; every page names the search it covers (its own
+  budget, its own listings) and shows what it excluded.
 - **`/shortlist`** — your saved cars.
 - **Price drops** — a seller cut that stays inside a watch's budget pages you
   once per distinct price, with the drop badge.

@@ -173,3 +173,23 @@ _Superseded 2026-12-01 — kept for the record; see Sprint 6._
 4. **Open:** segment medians can be polluted by bait listings (a $3k median for 2017 Traverses), producing a plausible-looking pick; comp hygiene is the next quality item.
 5. **Politeness unchanged:** no new request volume was introduced — the capture fix stores what the existing 10/cycle detail fetches already returned.
 
+## Sprint 8 — US-011 watch-scoped `/market` (owner: "tie /market to /watches; the data should match up to the search")
+
+**Status: SHIPPED (2026-12-02).** 124 tests green. Story: `docs/stories/US-011.md`. Architecture: ADR-010 (accepted).
+
+### Milestones (one commit per milestone, tests included)
+
+- [x] M1 analysis: `load_cohort(watch=...)` — `watch_hits` join, `last_hit_at` clock, per-watch caps, paused watches readable — (`dff14a9`, `1a5d0d2`, `353d79b`) — ~1h
+- [x] M2 rendering: header names the search, `mk:<watch>:<page>` nav, chooser card, Market button + live stats on `/watches` rows — (`b0ab0b9`, `32e59f3`, `3dfe237`, `940efa8`) — ~1h
+- [x] M3 wiring: `/market` resolution (sole watch / chooser / no-watch pool), callback router with legacy tolerance, `mk:home` switch row, `/watches` fed from the same stats — (`2e86271`, `17b7770`, `15a4514`) — ~1h
+- [x] M4 guards: callback-length cap on watch names, command/usage copy — (`fdaef8c`, `90f7236`) — ~30m
+- [x] M5 validation: all six pages rendered for two synthetic watches over a `/tmp` copy of the live DB (346 rows): 0 failures on length, HTML and callback checks; the chooser lists both with live in-budget counts — ~15m
+- [x] M6 docs: ADR-010, US-011, README, this ledger — ~30m
+
+### Sprint 8 risks
+
+1. **Found:** the first `market_target` draft dropped the watch from `mk:<watch>:<page>` (kept only the page); the routing test caught it before wiring landed.
+2. **Found:** the Value page's no-picks early return bypassed the scoped nav entirely — a dead end hidden behind "no data".
+3. **Open:** `watch_hits` is never pruned, so `seen` is all-time while `active` follows `last_hit_at`; the two diverge for weeks-old rows, and the labels say so.
+4. **Open:** a car returned by two searches is analysed twice; cross-search comparison is deliberately gone (ADR-010 option b rejected).
+5. **Politeness unchanged:** read-side only — zero new Craigslist requests.
