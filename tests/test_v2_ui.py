@@ -592,7 +592,7 @@ def _seed_hit(conn, listing_id, title, price, miles, year, watch_name, posted_at
 def test_car_callbacks_render_the_list_then_the_car(tmp_path):
     s = settings_mod.load_settings(write_settings(tmp_path, MINIMAL))
     conn = store.connect(tmp_path / "cars.db")
-    watches.upsert_watch(conn, "civic", "https://x.test/s?query=civic", 12000, 140000)
+    watches.upsert_watch(conn, "civic", "https://x.test/s?cat=cta&query=civic", 12000, 140000)
     _seed_hit(conn, "c1", "2012 Honda Civic LX", 5000, 100000, 2012, "civic",
               posted_at=store.utcnow_iso())
     bridge = Bridge(s, conn)

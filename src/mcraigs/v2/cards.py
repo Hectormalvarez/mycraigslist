@@ -10,7 +10,7 @@ from __future__ import annotations
 import html
 from datetime import datetime
 
-from mcraigs.v2 import market, store, watches
+from mcraigs.v2 import flows, market, store, watches
 from mcraigs.v2.urlseed import Seed, purveyor_from_url
 
 PRICE_PRESETS = (8000, 10000, 12000, 15000)
@@ -438,7 +438,20 @@ MARKET_TITLES = {
     "makes": "Makes",
     "age": "Age",
     "value": "Value",
+    "items": "Items",
 }
+
+
+def pages_for(flow=None) -> tuple[str, ...]:
+    """The market pages this flow has, in order.
+
+    A car pool has six views because each has something to say about a
+    car. A furniture pool has three: "Years" would bucket every listing
+    under unknown, and "Value" compares make/model residuals against
+    comparables - a car question. `items` is the list itself, which every
+    flow has and which is the only page that answers "which ones".
+    """
+    return tuple(flow.pages) if flow is not None else MARKET_PAGES
 # Keep the make column narrow enough for a phone; the full name stays in the data.
 MAKE_LABELS = {
     "VOLKSWAGEN": "VW",
@@ -475,17 +488,22 @@ def _age_label(hours: float | None) -> str:
     return f"{int(hours // 24)}d"
 
 
-def _nav(page: str, watch: str | None = None) -> dict:
+def _nav(
+    page: str, watch: str | None = None, pages: tuple[str, ...] | None = None
+) -> dict:
     """◀ title ▶ row; the watch rides along so a page tap stays in its scope."""
-    index = MARKET_PAGES.index(page)
-    previous = MARKET_PAGES[(index - 1) % len(MARKET_PAGES)]
-    following = MARKET_PAGES[(index + 1) % len(MARKET_PAGES)]
+    pages = pages or MARKET_PAGES
+    if page not in pages:  # a flow without this view starts at its first
+        page = pages[0]
+    index = pages.index(page)
+    previous = pages[(index - 1) % len(pages)]
+    following = pages[(index + 1) % len(pages)]
     prefix = f"mk:{watch}" if watch else "mk"
     rows = [
         [
             {"text": "\u25c0", "callback_data": f"{prefix}:{previous}"},
             {
-                "text": f"{index + 1}/{len(MARKET_PAGES)} \u00b7 {MARKET_TITLES[page]}",
+                "text": f"{index + 1}/{len(pages)} \u00b7 {MARKET_TITLES[page]}",
                 "callback_data": f"{prefix}:overview",
             },
             {"text": "\u25b6", "callback_data": f"{prefix}:{following}"},
@@ -540,7 +558,11 @@ def _header(page: str, data: dict) -> str:
     cohort = data["cohort"]
     search = data.get("search") or {}
     cap = _k(cohort.max_price) if cohort.max_price else "any price"
-    miles = f" / {_miles(cohort.max_miles)}" if cohort.max_miles else ""
+    miles = (
+        f" / {_miles(cohort.max_miles)}"
+        if cohort.max_miles and not cohort.flow.money_only
+        else ""
+    )
     listed = f" \u00b7 {search['purveyor']}" if search.get("purveyor") else ""
     text = (
         f"\U0001f4ca Market \u00b7 {_scope_label(cohort)}{listed} \u00b7 \u2264{cap}{miles}\n"
@@ -571,14 +593,21 @@ def market_overview(data: dict) -> tuple[str, dict]:
     ]
     for label, count in bands:
         lines.append(f"{label:<7}{_bar(count, top)} {count:>3}")
+    # Mileage is a car fact: a furniture pool reports its dates and stops.
+    if cohort.flow.money_only:
+        coverage = f"date {health['posted']}/{health['n']}"
+    else:
+        coverage = (
+            f"miles {health['miles']}/{health['n']} \u00b7 date {health['posted']}"
+        )
     lines += [
         "",
-        f"miles {health['miles']}/{health['n']} \u00b7 date {health['posted']}",
+        coverage,
         f"dups {cohort.duplicates} \u00b7 excluded {cohort.stubs}",
         f"flags {health['flagged']} \u00b7 tracked {cohort.tracked}",
     ]
     text = _header("overview", data) + "\n<pre>" + "\n".join(lines) + "</pre>"
-    markup = _nav("overview", cohort.watch_name)
+    markup = _nav("overview", cohort.watch_name, cohort.flow.pages)
     markup["inline_keyboard"] = _with_bands(markup["inline_keyboard"], bands, cohort.watch_name)
     return text, markup
 
@@ -590,11 +619,12 @@ def market_price(data: dict) -> tuple[str, dict]:
         f"{label:<7}{_bar(count, top)} {count:>3}" for label, count in bands
     ]
     lines += ["", f"n {summary['n']} \u00b7 med {_k(summary['median'])}"]
-    if summary["miles_median"]:
-        lines.append(f"miles med {summary['miles_median']:,}")
-    lines.append(f"miles known {summary['miles_n']}/{summary['n']}")
+    if not data["cohort"].flow.money_only:
+        if summary["miles_median"]:
+            lines.append(f"miles med {summary['miles_median']:,}")
+        lines.append(f"miles known {summary['miles_n']}/{summary['n']}")
     text = _header("price", data) + "\n<pre>" + "\n".join(lines) + "</pre>"
-    markup = _nav("price", data["cohort"].watch_name)
+    markup = _nav("price", data["cohort"].watch_name, data["cohort"].flow.pages)
     markup["inline_keyboard"] = _with_bands(
         markup["inline_keyboard"], bands, data["cohort"].watch_name
     )
@@ -612,7 +642,7 @@ def market_years(data: dict) -> tuple[str, dict]:
     if profile["folded"]:
         lines.append(f"+{profile['folded']} thin years")
     text = _header("years", data) + "\n<pre>" + "\n".join(lines) + "</pre>"
-    return text, _nav("years", data["cohort"].watch_name)
+    return text, _nav("years", data["cohort"].watch_name, data["cohort"].flow.pages)
 
 
 def market_empty(data: dict) -> tuple[str, dict]:
@@ -626,13 +656,13 @@ def market_empty(data: dict) -> tuple[str, dict]:
             f" \u00b7 {cohort.in_budget} in budget.\n"
             "The first poll runs within a minute; a few minutes after that there"
             " is a market.",
-            _nav(page, cohort.watch_name),
+            _nav(page, cohort.watch_name, cohort.flow.pages),
         )
     return (
         "\U0001f4ca Not enough data yet\n"
         f"{cohort.active} active, {cohort.in_budget} in budget.\n"
         "Paste a search URL and let a few polls run.",
-        _nav(page, cohort.watch_name),
+        _nav(page, cohort.watch_name, cohort.flow.pages),
     )
 
 
@@ -652,7 +682,7 @@ def market_makes(data: dict) -> tuple[str, dict]:
         models = ", ".join(f"{name} {n}" for name, n in leader["top_models"])
         lines += ["", f"{leader['make'][:12]}: {models}"[:34]]
     text = _header("makes", data) + "\n<pre>" + "\n".join(lines) + "</pre>"
-    return text, _nav("makes", data["cohort"].watch_name)
+    return text, _nav("makes", data["cohort"].watch_name, data["cohort"].flow.pages)
 
 
 def market_age(data: dict) -> tuple[str, dict]:
@@ -672,7 +702,7 @@ def market_age(data: dict) -> tuple[str, dict]:
         # Never folded into the buckets: our clock is not the market's.
         lines.append(f"{age['undated']} no date \u00b7 open a car")
     text = _header("age", data) + "\n<pre>" + "\n".join(lines) + "</pre>"
-    return text, _nav("age", data["cohort"].watch_name)
+    return text, _nav("age", data["cohort"].watch_name, data["cohort"].flow.pages)
 
 
 def market_value(data: dict) -> tuple[str, dict]:
@@ -681,7 +711,7 @@ def market_value(data: dict) -> tuple[str, dict]:
         return (
             _header("value", data)
             + "\n<pre>No car is far enough under\nits comparables to call it\na value. Thin comps are\nsuppressed, not guessed.</pre>",
-            _nav("value", data["cohort"].watch_name),
+            _nav("value", data["cohort"].watch_name, data["cohort"].flow.pages),
         )
     lines: list[str] = []
     links: list[dict] = []
@@ -697,7 +727,7 @@ def market_value(data: dict) -> tuple[str, dict]:
             {"text": str(index), "url": pick.get("url") or "https://craigslist.org"}
         )
     text = _header("value", data) + "\n<pre>" + "\n".join(lines) + "</pre>"
-    markup = _nav("value", data["cohort"].watch_name)
+    markup = _nav("value", data["cohort"].watch_name, data["cohort"].flow.pages)
     markup["inline_keyboard"].append(links[:8])
     return text, markup
 
@@ -714,7 +744,9 @@ def _car_cb(watch: str | None, listing_id: str) -> str:
     return f"{CAR_ONE}:{watch or NO_WATCH}:{listing_id}"
 
 
-def _car_nav(cars: dict, watch: str | None, items: list[dict] | None = None) -> dict:
+def _car_nav(
+    cars: dict, watch: str | None, items: list[dict] | None = None, flow=None
+) -> dict:
     """Pager, one button per car on this screen, then a way back."""
     base = f"{CAR_LIST}:{watch or NO_WATCH}"
     index, pages, band = cars["index"], cars["pages"], cars["band"]
@@ -724,7 +756,12 @@ def _car_nav(cars: dict, watch: str | None, items: list[dict] | None = None) -> 
                 "text": "\u25c0",
                 "callback_data": f"{base}:{market.car_token(band, (index - 1) % pages)}",
             },
-            {"text": f"{cars['total']} cars", "callback_data": base},
+            # Re-renders this exact screen: a snapshot needs a refresh that
+            # does not also reset the band and the page.
+            {
+                "text": f"{cars['total']} {(flow or flows.CARS).plural}",
+                "callback_data": f"{base}:{market.car_token(band, index)}",
+            },
             {
                 "text": "\u25b6",
                 "callback_data": f"{base}:{market.car_token(band, (index + 1) % pages)}",
@@ -738,12 +775,16 @@ def _car_nav(cars: dict, watch: str | None, items: list[dict] | None = None) -> 
                 for number, car in enumerate(items, start=1)
             ]
         )
+    # Both exits on every screen, the list included: a pager with no way home
+    # is the dead end this bot keeps removing.
     rows.append(
         [
             {
                 "text": "\U0001f4ca Overview",
                 "callback_data": f"mk:{watch}:overview" if watch else "mk:overview",
-            }
+            },
+            {"text": "\U0001f4e1 Watches", "callback_data": "wk:home"},
+            {"text": "\U0001f3e0 Home", "callback_data": "hm:home"},
         ]
     )
     return {"inline_keyboard": rows}
@@ -752,18 +793,18 @@ def _car_nav(cars: dict, watch: str | None, items: list[dict] | None = None) -> 
 def car_list_card(data: dict) -> tuple[str, dict]:
     """The pool as individual cars: eight per screen, numbered, newest first."""
     cohort, cars = data["cohort"], data["cars"]
-    watch = cohort.watch_name
+    watch, flow = cohort.watch_name, cohort.flow
     cap = _k(cohort.max_price) if cohort.max_price else "any price"
     head = (
         f"\U0001f4ca Market \u00b7 {_scope_label(cohort)} \u00b7 \u2264{cap}\n"
-        f"Cars \u00b7 {cars['label']} \u00b7 {cars['total']} in budget"
+        f"{flow.plural.capitalize()} \u00b7 {cars['label']} \u00b7 {cars['total']} in budget"
     )
     if cars["pages"] > 1:
         head += f" \u00b7 page {cars['index'] + 1}/{cars['pages']}"
     if not cars["items"]:
         return (
-            head + "\nNo car sits in this band right now - pick another band.",
-            _car_nav(cars, watch),
+            head + f"\nNo {flow.noun} sits in this band right now - pick another band.",
+            _car_nav(cars, watch, flow=flow),
         )
     lines: list[str] = []
     for number, car in enumerate(cars["items"], start=1):
@@ -777,7 +818,7 @@ def car_list_card(data: dict) -> tuple[str, dict]:
             bits.append(str(car["year"]))
         lines.append("   " + " \u00b7 ".join(bits))
     text = head + "\n<pre>" + "\n".join(lines) + "</pre>"
-    return text, _car_nav(cars, watch, cars["items"])
+    return text, _car_nav(cars, watch, cars["items"], flow)
 
 
 def _car_specs(detail: dict, watch: str | None = None) -> list[tuple[str, str]]:
@@ -870,9 +911,13 @@ MARKET_RENDERERS = {
 
 def market_card(page: str, data: dict) -> tuple[str, dict]:
     """One page of the market dashboard: (html text, inline keyboard)."""
-    if page not in MARKET_RENDERERS:
-        page = "overview"
-    if not data["cohort"].rows:
+    cohort = data["cohort"]
+    if page == "items":  # the list is a page of its own, not a chart
+        return car_list_card(data)
+    pages = pages_for(cohort.flow)
+    if page not in pages:  # a callback from a page this flow does not have
+        page = pages[0] if pages[0] in MARKET_RENDERERS else "overview"
+    if not cohort.rows:
         return market_empty(data)
     return MARKET_RENDERERS[page](data)
 

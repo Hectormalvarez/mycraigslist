@@ -967,3 +967,88 @@ def test_a_furniture_item_finds_its_own_band_on_the_way_back(conn):
     assert detail["band_width"] == 100
     assert detail["band"] == 1  # $100-200
     assert detail["flow"] is flows.FURNITURE
+
+
+# ---- flows: the dashboard offers the pages a flow actually has -------------
+
+
+def furniture_watch(conn, name="furn", prices=(20, 60, 150, 300, 480)):
+    for i, price in enumerate(prices):
+        add(conn, f"f{i}", f"chair {i}", price, category="fua")
+    watch(conn, name, max_price=500, url=FURNITURE_URL)
+    for i in range(len(prices)):
+        hit(conn, f"f{i}", name)
+    return market.page_data(conn, "overview", watch=name, now=NOW)
+
+
+def texts(markup):
+    return [b["text"] for row in markup["inline_keyboard"] for b in row]
+
+
+def calls(markup):
+    return [b["callback_data"] for row in markup["inline_keyboard"] for b in row if "callback_data" in b]
+
+
+def test_a_furniture_market_offers_three_pages_and_no_car_views(conn):
+    data = furniture_watch(conn)
+    assert data["cohort"].flow is flows.FURNITURE
+    _, markup = cards.market_card("overview", data)
+    buttons = calls(markup)
+    assert "mk:furn:overview" in buttons
+    assert any(t.startswith("1/3") for t in texts(markup))
+    for gone in ("years", "makes", "value", "price"):
+        assert f"mk:furn:{gone}" not in buttons, gone
+
+
+def test_a_car_market_still_offers_all_six_pages(conn):
+    add(conn, "c1", "2012 Honda Civic LX", 6000, miles=100000, year=2012)
+    watch(conn, "civic", max_price=12000, max_miles=140000)  # url path says /search/cta
+    hit(conn, "c1", "civic")
+    data = market.page_data(conn, "overview", watch="civic", now=NOW)
+    assert data["cohort"].flow is flows.CARS
+    assert cards.pages_for(data["cohort"].flow) == cards.MARKET_PAGES
+    _, markup = cards.market_card("overview", data)
+    assert any(t.startswith("1/6") for t in texts(markup))
+    # The nav cycles: one step each way from Overview is Value and Price.
+    assert "mk:civic:value" in calls(markup)
+    assert "mk:civic:price" in calls(markup)
+
+
+def test_asking_a_furniture_watch_for_years_lands_on_its_own_first_page(conn):
+    """A stale callback must not crash or render a box of unknown years."""
+    data = market.page_data(conn, "years", watch="furn", now=NOW)
+    data = furniture_watch(conn)  # rows for the same watch
+    data["page"] = "years"
+    text, markup = cards.market_card("years", data)
+    assert "Years" not in text.split("\n")[1]
+    assert any(t.startswith("1/3") for t in texts(markup))
+
+
+def test_the_items_page_lists_the_flow_and_can_refresh_itself(conn):
+    furniture_watch(conn)
+    data = market.page_data(conn, "items", watch="furn", now=NOW)
+    text, markup = cards.market_card("items", data)
+    assert "Items \u00b7" in text
+    assert "Cars \u00b7" not in text
+    buttons = calls(markup)
+    assert any(cb.startswith("cr:furn:") for cb in buttons)
+    assert "hm:home" in buttons and "wk:home" in buttons
+
+
+def test_the_list_refresh_keeps_its_band_and_page(conn):
+    """Tapping the count re-renders this screen, not the unfiltered list."""
+    furniture_watch(conn)
+    data = market.page_data(conn, "items", watch="furn", band=1, index=0, now=NOW)
+    _, markup = cards.market_card("items", data)
+    refresh = [cb for cb in calls(markup) if cb.startswith("cr:furn:b")]
+    assert refresh, calls(markup)
+
+
+def test_a_car_list_still_says_cars(conn):
+    add(conn, "c1", "2012 Honda Civic LX", 6000, miles=100000, year=2012)
+    watch(conn, "civic", max_price=12000, max_miles=140000)
+    hit(conn, "c1", "civic")
+    data = market.page_data(conn, "items", watch="civic", now=NOW)
+    text, markup = cards.market_card("items", data)
+    assert "Cars \u00b7" in text
+    assert "1 cars" in texts(markup)  # the count button re-renders this screen

@@ -45,7 +45,7 @@ def market_target(args: list[str], scope: str | None) -> tuple[str | None, str |
         scope, page = args[0], args[1]
     else:
         scope, page = scope, args[0]
-    if page not in cards.MARKET_PAGES:
+    if page not in cards.MARKET_PAGES and page != "items":
         page = "overview"
     return scope, page
 

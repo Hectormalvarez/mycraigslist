@@ -842,7 +842,20 @@ def page_data(
     width = band_width_for(cohort.flow, cohort.max_price, rows)
     payload["band_width"] = width
 
-    if page == "car":
+    # Charts and counts are computed for every page, not just Overview: a
+    # callback naming a page this flow no longer has falls back to its first
+    # page, and that renderer must find its data here instead of a KeyError.
+    ceiling = cohort.max_price or (12000 if cohort.flow.band_width else None)
+    payload["summary"] = price_summary(rows)
+    payload["bands"] = price_bands(rows, width=width, ceiling=ceiling)
+    payload["health"] = {
+        "n": len(rows),
+        "miles": sum(1 for row in rows if row["miles"]),
+        "posted": sum(1 for row in rows if row["posted_at"]),
+        "flagged": cheap_flags(rows),
+    }
+
+    if page in ("car", "items"):
         payload["cars"] = cars_page(rows, band=band, index=index, width=width)
     elif page == "years":
         payload["years"] = year_profile(rows)
@@ -852,16 +865,5 @@ def page_data(
         payload["age"] = age_profile(rows, now)
     elif page == "value":
         payload["value"] = standouts(rows)
-    else:
-        ceiling = cohort.max_price or (12000 if cohort.flow.band_width else None)
-        payload["summary"] = price_summary(rows)
-        payload["bands"] = price_bands(rows, width=width, ceiling=ceiling)
-        if page != "price":
-            payload["health"] = {
-                "n": len(rows),
-                "miles": sum(1 for row in rows if row["miles"]),
-                "posted": sum(1 for row in rows if row["posted_at"]),
-                "flagged": cheap_flags(rows),
-            }
     return payload
 

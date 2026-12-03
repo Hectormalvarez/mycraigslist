@@ -339,13 +339,20 @@ def test_the_dashboards_can_refresh_themselves(tmp_path):
     callbacks = [b["callback_data"] for row in listing["inline_keyboard"] for b in row]
     assert "wk:home" in callbacks and "hm:home" in callbacks
 
-    # A market page refreshes *itself*, not some other page.
-    for page in cards.MARKET_PAGES:
+    # A market page refreshes *itself*, not some other page. Which pages exist
+    # depends on the flow the watch resolves to, so ask the cohort instead of
+    # assuming the car set.
+    pages = market.page_data(conn, "overview", watch="civic")["cohort"].flow.pages
+    assert pages  # whatever flow this watch resolves to, it has pages
+    for page in pages:
         _, markup = cards.market_card(
             page, market.page_data(conn, page, watch="civic")
         )
         callbacks = [b["callback_data"] for row in markup["inline_keyboard"] for b in row]
-        assert f"mk:civic:{page}" in callbacks
+        if page == "items":  # the list refreshes through its own pager token
+            assert any(cb.startswith("cr:civic:") for cb in callbacks)
+        else:
+            assert f"mk:civic:{page}" in callbacks
         assert "wk:home" in callbacks and "hm:home" in callbacks
 
 
