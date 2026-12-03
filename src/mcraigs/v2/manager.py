@@ -126,9 +126,19 @@ class WatchManager:
             raise
         hash_key = HASH_KEY.format(name=watch.name)
         if store.get_meta(self.conn, hash_key) == page.sha256:
+            # Identical HTML, but this search still returns these cars. Refresh
+            # the hit clock so the 48 h window means "this search returned it
+            # recently" rather than "the page happened to change recently" -
+            # otherwise a quiet search's whole pool ages out while it is being
+            # polled successfully every ten minutes. No alerts: nothing is new.
+            rows = parse_search_page(page.html)
+            store.record_watch_hits(
+                self.conn, [row.listing_id for row in rows], watch.name
+            )
             watches.record_health(
                 self.conn, watch.name, ok=True, result_count=0, note="unchanged"
             )
+            watches.touch_polled(self.conn, watch.name)
             return 0
         store.set_meta(self.conn, hash_key, page.sha256)
 

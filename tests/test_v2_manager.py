@@ -246,3 +246,33 @@ def test_unchanged_page_is_skipped(tmp_path):
 
     asyncio.run(run())
 
+
+
+def test_an_unchanged_poll_still_refreshes_the_hit_clock(tmp_path):
+    """The 48 h window must mean "this search returned it", not "HTML changed".
+
+    A quiet search returns the same page for hours. If the hit clock only moved
+    when the page changed, its whole pool would age out while every poll was
+    succeeding.
+    """
+    conn, fake, rec, mgr = setup(tmp_path)
+    watch = new_watch(conn)
+    six_cars(fake)
+
+    async def run():
+        await mgr.poll_once(watch, baseline=True)
+        older = "2020-01-01T00:00:00+00:00"
+        conn.execute("UPDATE watch_hits SET last_hit_at = ?", (older,))
+        conn.commit()
+
+        queued = await mgr.poll_once(watch)  # identical page, zero alerts
+        assert queued == 0
+        stamps = {
+            row[0]
+            for row in conn.execute(
+                "SELECT last_hit_at FROM watch_hits WHERE watch_name = ?", (watch.name,)
+            )
+        }
+        assert stamps != {older}  # every hit was refreshed by the quiet poll
+
+    asyncio.run(run())
