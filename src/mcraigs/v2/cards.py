@@ -3,6 +3,31 @@
 Pure functions - no PTB imports, no network - so cards and buttons are
 unit-testable. The UI layer merely sends what these return; callback data
 stays under Telegram's 64-byte limit by construction.
+
+Callback data is one flat namespace, split by `telegram_ui.on_callback` on its
+first field. These grammars are the contract between the two files:
+
+    hm:home|shortlist|add|paste     dashboard routes
+    fl:<flow>                       flow picker (cars, furniture, ...)
+    st:<name>:<price>:<miles>:<verb>[:<value>]
+                                    setup card. A limit encodes "none" as "x",
+                                    so the field count never changes. `verb` is
+                                    p (price), m (miles), a (area), y (listed
+                                    by: o/d/a), q (keywords), rn (rename) or
+                                    go (create). A value of "c" on p/m/a means
+                                    "ask me to type it instead".
+    wk:home                         /watches dashboard
+    wk:<name>:pause|resume|edit|drop
+    mk:home|<page>                  market chooser, or an unscoped page
+    mk:<name>:<page>                one page, scoped to one search
+    cr:<name|->:<token>             one screen of cars; "-" is all searches and
+                                    the token is "b2p1" (band 2, page 1) or "p3"
+    cc:<name|->:<listing_id>        one car
+    al:<listing_id>                 one row of an alert digest
+    tg:<listing_id>:shortlist|unshortlist|hide|unhide
+
+`st:` is the only variable-arity grammar, so it is split by hand; every other
+namespace is length-checked before it is dispatched.
 """
 
 from __future__ import annotations
@@ -45,6 +70,7 @@ def radius_choices(current: int | None) -> tuple[int, int]:
 
 
 def _money(value: int | None) -> str:
+    """'$8,500', or 'free' for a real $0 - None means no ceiling at all."""
     if value is None:
         return "any"
     if value == 0:
@@ -53,14 +79,17 @@ def _money(value: int | None) -> str:
 
 
 def _miles(value: int | None) -> str:
+    """'120k mi', or 'any miles' when the watch has no mileage ceiling."""
     return f"{value // 1000}k mi" if value else "any miles"
 
 
 def _encode(value: int | None) -> str:
+    """Callback-safe limit: `NONE` stands in for None, so fields never vanish."""
     return str(value) if value else NONE
 
 
 def _decode(value: str) -> int | None:
+    """Inverse of `_encode`: `NONE` back to None, anything else parsed as int."""
     return None if value == NONE else int(value)
 
 
@@ -530,6 +559,7 @@ MAKE_LABELS = {
 
 
 def _k(value: int | None) -> str:
+    """Money compact enough for a table cell: $12k, $900, or '-' when unknown."""
     if value is None:
         return "-"
     if value >= 1000:
@@ -538,6 +568,7 @@ def _k(value: int | None) -> str:
 
 
 def _bar(count: int, top: int, width: int = 10) -> str:
+    """A filled bar `width` cells wide, scaled against the biggest bucket."""
     if top <= 0:
         return "\u2591" * width
     filled = max(0, min(width, round(width * count / top)))
