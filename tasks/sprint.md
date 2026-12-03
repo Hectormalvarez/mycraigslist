@@ -210,6 +210,10 @@ _Superseded 2026-12-01 — kept for the record; see Sprint 6._
 - [x] M8 adoption: watches that predate the trail get one `adopted` row at startup, dated to their own `created_at` — (`eb4eac3`)
 - [x] M9 validation: 66 pages and 48 car pages rendered against a snapshot of the live DB — 0 failures on length, stray-`<` and callback bytes — (`eb4eac3`)
 
+### Post-deploy fix
+
+- [x] `fix(market)`: a car page fell back to `first_seen` when `posted_at` was missing, so an unenriched listing read "listed 0d ago" regardless of its real age — the owner caught a nine-day-old car reported as new. **142 of 213 in-budget cars have no posted date**, so this was the majority case. The page now prints `listed unknown` plus a separate `seen` line (the Age page's existing first-seen convention), and "today" instead of "0d ago". (`7b8d98a`, deployed 2026-12-02)
+
 ### Sprint 9 risks
 
 1. **Found:** the 64-byte callback ceiling — `mk:<watch>:c:<id>` is 60 bytes at the 32-char name cap, leaving no room for band + page; the car namespace (`cr:`/`cc:`, 58 bytes worst case) is the fix, and Back is derived instead of carried (ADR-011).
