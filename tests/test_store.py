@@ -1,7 +1,6 @@
 """T4 acceptance: schema, dedupe, price-history snapshots, alert retry state."""
 
 import sqlite3
-from datetime import date, timedelta
 
 
 from mcraigs.parser import ListingRow
@@ -117,22 +116,24 @@ def test_alert_queue_dedupes_and_retries(tmp_path) -> None:
 
 
 def test_digest_queue_dedupes_per_day_and_ranks(tmp_path) -> None:
+    # Dates are literals: the store stamps days in UTC, and any test computing
+    # "tomorrow" from a clock goes stale at midnight (found 2026-12-01).
     conn = connect(tmp_path / "cars.db")
-    assert queue_digest(conn, "A", 40, "payload-a") is True
-    assert queue_digest(conn, "A", 40, "payload-a") is False  # same day: filed
-    queue_digest(conn, "B", 60, "payload-b")
-    queue_digest(conn, "C", 20, "payload-c")
+    day_one, day_two = "2026-01-10", "2026-01-11"
+    assert queue_digest(conn, "A", 40, "payload-a", day=day_one) is True
+    assert queue_digest(conn, "A", 40, "payload-a", day=day_one) is False  # same day: filed
+    queue_digest(conn, "B", 60, "payload-b", day=day_one)
+    queue_digest(conn, "C", 20, "payload-c", day=day_one)
 
-    pending = pending_digest(conn)
+    pending = pending_digest(conn, day=day_one)
     assert [r["listing_id"] for r in pending] == ["B", "A", "C"]  # score DESC
 
-    mark_digest_sent(conn, "B", pending[0]["day"])
-    remaining = pending_digest(conn)
+    mark_digest_sent(conn, "B", day_one)
+    remaining = pending_digest(conn, day=day_one)
     assert [r["listing_id"] for r in remaining] == ["A", "C"]
 
-    tomorrow = (date.today() + timedelta(days=1)).isoformat()
-    queue_digest(conn, "A", 55, "payload-a2", day=tomorrow)  # next day: new slot
-    assert len(pending_digest(conn, day=tomorrow)) == 1
+    queue_digest(conn, "A", 55, "payload-a2", day=day_two)  # next day: new slot
+    assert len(pending_digest(conn, day=day_two)) == 1
 
 
 def test_tg_state_roundtrip_and_overwrite(tmp_path) -> None:

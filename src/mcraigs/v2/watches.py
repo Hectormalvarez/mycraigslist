@@ -1,0 +1,184 @@
+"""v2 watches: runtime truth for what is being watched (ADR-008).
+
+The watches table decides what polls; the TOML file is infrastructure
+secrets only. Bootstrap seeding (from v1's settings) happens once, on an
+empty table, and never resurrects a dropped watch.
+"""
+
+from __future__ import annotations
+
+import re
+import sqlite3
+from dataclasses import dataclass
+
+from mcraigs.v2 import store
+
+MAX_WATCHES = 5  # politeness cap: each watch costs ~64 list fetches/day at 10m cadence
+WATCH_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+
+
+@dataclass(frozen=True)
+class Watch:
+    name: str
+    url: str
+    max_price: int | None
+    max_miles: int | None
+    paused: bool = False
+    created_at: str = ""
+    last_polled_at: str | None = None
+
+
+def _row_to_watch(row: sqlite3.Row) -> Watch:
+    return Watch(
+        name=row["name"],
+        url=row["url"],
+        max_price=row["max_price"],
+        max_miles=row["max_miles"],
+        paused=bool(row["paused"]),
+        created_at=row["created_at"],
+        last_polled_at=row["last_polled_at"],
+    )
+
+
+def validate_name(name: str) -> str:
+    """Normalize + validate a slug; raise ValueError with the reason."""
+    name = name.strip().lower().replace(" ", "-")
+    if not WATCH_NAME_RE.match(name):
+        raise ValueError(f"name {name!r} must be lowercase letters, digits, dashes")
+    return name
+
+
+def list_watches(conn: sqlite3.Connection) -> list[Watch]:
+    rows = conn.execute("SELECT * FROM watches ORDER BY created_at, name").fetchall()
+    return [_row_to_watch(row) for row in rows]
+
+
+def get_watch(conn: sqlite3.Connection, name: str) -> Watch | None:
+    row = conn.execute("SELECT * FROM watches WHERE name = ?", (name,)).fetchone()
+    return _row_to_watch(row) if row else None
+
+
+def count_watches(conn: sqlite3.Connection) -> int:
+    return conn.execute("SELECT COUNT(*) FROM watches").fetchone()[0]
+
+
+def upsert_watch(
+    conn: sqlite3.Connection,
+    name: str,
+    url: str,
+    max_price: int | None,
+    max_miles: int | None,
+) -> bool:
+    """Create or re-point a watch. True when it was created fresh."""
+    name = validate_name(name)
+    if count_watches(conn) >= MAX_WATCHES and get_watch(conn, name) is None:
+        raise ValueError(
+            f"watch cap reached ({MAX_WATCHES}) - drop one first"
+        )
+    created = get_watch(conn, name) is None
+    now = store.utcnow_iso()
+    conn.execute(
+        "INSERT INTO watches (name, url, max_price, max_miles, created_at)"
+        " VALUES (?, ?, ?, ?, ?)"
+        " ON CONFLICT(name) DO UPDATE SET"
+        "  url = excluded.url, max_price = excluded.max_price,"
+        "  max_miles = excluded.max_miles",
+        (name, url, max_price, max_miles, now),
+    )
+    conn.commit()
+    return created
+
+
+def set_budgets(
+    conn: sqlite3.Connection, name: str, max_price: int | None, max_miles: int | None
+) -> None:
+    conn.execute(
+        "UPDATE watches SET max_price = ?, max_miles = ? WHERE name = ?",
+        (max_price, max_miles, name),
+    )
+    conn.commit()
+
+
+def set_paused(conn: sqlite3.Connection, name: str, paused: bool) -> None:
+    conn.execute(
+        "UPDATE watches SET paused = ? WHERE name = ?", (int(paused), name)
+    )
+    conn.commit()
+
+
+def rename_watch(conn: sqlite3.Connection, old: str, new: str) -> bool:
+    """Rename in place; watch_hits follow the new name. False if target exists."""
+    new = validate_name(new)
+    if old == new:
+        return True
+    if get_watch(conn, new) is not None:
+        return False
+    conn.execute("UPDATE watches SET name = ? WHERE name = ?", (new, old))
+    conn.execute(
+        "UPDATE watch_hits SET watch_name = ? WHERE watch_name = ?", (new, old)
+    )
+    conn.commit()
+    return True
+
+
+def delete_watch(conn: sqlite3.Connection, name: str) -> bool:
+    """Drop the watch; listings and their history stay. True when removed."""
+    cursor = conn.execute("DELETE FROM watches WHERE name = ?", (name,))
+    conn.execute("DELETE FROM watch_hits WHERE watch_name = ?", (name,))
+    conn.commit()
+    return cursor.rowcount == 1
+
+
+def touch_polled(conn: sqlite3.Connection, name: str) -> None:
+    conn.execute(
+        "UPDATE watches SET last_polled_at = ? WHERE name = ?",
+        (store.utcnow_iso(), name),
+    )
+    conn.commit()
+
+
+def bootstrap_watches(conn: sqlite3.Connection, seed: Watch) -> bool:
+    """Seed the first watch exactly once, ever, and backfill its hits.
+
+    The v1->v2 migration entry point: the seeded watch claims the existing
+    pool via watch_hits so `/watches` counts start honest. Gated by the
+    `bootstrap_done` meta flag, not just the table being empty - deleting
+    every watch must not make the next reboot resurrect the seed.
+    """
+    if store.get_meta(conn, "bootstrap_done") == "1":
+        return False
+    if count_watches(conn) > 0:
+        store.set_meta(conn, "bootstrap_done", "1")  # managed elsewhere: never seed
+        return False
+    fresh = upsert_watch(conn, seed.name, seed.url, seed.max_price, seed.max_miles)
+    sub = store.utcnow_iso()
+    listing_ids = [
+        row[0] for row in conn.execute("SELECT listing_id FROM listings")
+    ]
+    store.record_watch_hits(conn, listing_ids, seed.name, now=sub)
+    store.set_meta(conn, "bootstrap_done", "1")
+    return fresh
+
+
+def record_health(
+    conn: sqlite3.Connection,
+    watch_name: str,
+    ok: bool,
+    result_count: int,
+    note: str | None = None,
+) -> None:
+    conn.execute(
+        "INSERT INTO poll_health (watch_name, ts, ok, result_count, note)"
+        " VALUES (?, ?, ?, ?, ?)",
+        (watch_name, store.utcnow_iso(), int(ok), result_count, note),
+    )
+    conn.commit()
+
+
+def prune_health(conn: sqlite3.Connection, keep_days: int = 14) -> int:
+    cursor = conn.execute(
+        "DELETE FROM poll_health WHERE ts < datetime('now', ?)",
+        (f'-{keep_days} days',),
+    )
+    conn.commit()
+    return cursor.rowcount

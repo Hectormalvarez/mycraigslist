@@ -1,0 +1,296 @@
+"""v2 store: canonical listings, watch hits, triage state, drop math (ADR-008).
+
+Sync sqlite3 — the proven v1 pattern — called from async code through
+`asyncio.to_thread` at the boundary. One process, WAL, short transactions.
+
+The v1->v2 migration is idempotent (the US-004 pattern, scaled up): every new
+table is CREATE IF NOT EXISTS and every listing column is an ensured ALTER,
+so connect() can run on fresh installs and on the live pre-v2 database alike.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from dataclasses import asdict
+from datetime import datetime, timezone
+from pathlib import Path
+
+from mcraigs.parser import ListingRow
+
+SCHEMA_V2 = """
+CREATE TABLE IF NOT EXISTS listings (
+    listing_id  TEXT PRIMARY KEY,
+    first_seen  TEXT NOT NULL,
+    last_seen   TEXT NOT NULL,
+    removed_at  TEXT,
+    posted_at   TEXT,
+    updated_at  TEXT,
+    detail_html TEXT,
+    title       TEXT NOT NULL,
+    price       INTEGER,
+    miles       INTEGER,
+    location    TEXT NOT NULL DEFAULT '',
+    seller_type TEXT,
+    url         TEXT NOT NULL,
+    year        INTEGER,
+    photo_url   TEXT,
+    status      TEXT NOT NULL DEFAULT 'new',
+    raw_json    TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS listing_snapshots (
+    listing_id TEXT NOT NULL,
+    seen_at    TEXT NOT NULL,
+    price      INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_snapshots_listing
+    ON listing_snapshots (listing_id, seen_at);
+
+CREATE TABLE IF NOT EXISTS watches (
+    name          TEXT PRIMARY KEY,
+    url           TEXT NOT NULL,
+    max_price     INTEGER,
+    max_miles     INTEGER,
+    paused        INTEGER NOT NULL DEFAULT 0,
+    created_at    TEXT NOT NULL,
+    last_polled_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS watch_hits (
+    listing_id  TEXT NOT NULL,
+    watch_name  TEXT NOT NULL,
+    first_hit_at TEXT NOT NULL,
+    last_hit_at  TEXT NOT NULL,
+    PRIMARY KEY (listing_id, watch_name)
+);
+CREATE INDEX IF NOT EXISTS idx_hits_watch ON watch_hits (watch_name);
+
+CREATE TABLE IF NOT EXISTS poll_health (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    watch_name   TEXT NOT NULL,
+    ts           TEXT NOT NULL,
+    ok           INTEGER NOT NULL,
+    result_count INTEGER NOT NULL DEFAULT 0,
+    note         TEXT
+);
+
+CREATE TABLE IF NOT EXISTS alerts (
+    listing_id TEXT NOT NULL,
+    channel    TEXT NOT NULL,
+    status     TEXT NOT NULL DEFAULT 'pending',
+    attempts   INTEGER NOT NULL DEFAULT 0,
+    payload    TEXT NOT NULL,
+    sent_at    TEXT,
+    PRIMARY KEY (listing_id, channel)
+);
+
+CREATE TABLE IF NOT EXISTS meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT
+);
+"""
+
+STATUS_NEW = "new"
+STATUS_SHORTLISTED = "shortlisted"
+STATUS_HIDDEN = "hidden"
+TRIAGE_STATUSES = (STATUS_NEW, STATUS_SHORTLISTED, STATUS_HIDDEN)
+
+
+def utcnow_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _ensure_column(
+    conn: sqlite3.Connection, table: str, column: str, decl: str
+) -> None:
+    """Add one column to an existing table if missing (v1->v2 migration)."""
+    existing = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+    if column not in existing:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
+
+
+def connect(db_path: str | Path) -> sqlite3.Connection:
+    """Open (creating if needed) the store in WAL mode with the v2 schema.
+
+    On a pre-v2 database the idempotent ALTERs and CREATEs upgrade it in
+    place; v1's tables and data (listings, snapshots, poster dates,
+    retained detail HTML) survive untouched.
+    """
+    path = Path(db_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA busy_timeout=5000")
+    conn.executescript(SCHEMA_V2)
+    for column, decl in (
+        ("posted_at", "TEXT"),
+        ("updated_at", "TEXT"),
+        ("detail_html", "TEXT"),
+        ("photo_url", "TEXT"),
+        ("status", "TEXT NOT NULL DEFAULT 'new'"),
+    ):
+        _ensure_column(conn, "listings", column, decl)
+    return conn
+
+
+def upsert_listings(
+    conn: sqlite3.Connection, rows: list[ListingRow], now: str | None = None
+) -> list[str]:
+    """Insert or refresh rows; return the listing_ids seen for the first time."""
+    now = now or utcnow_iso()
+    existing = {lid for (lid,) in conn.execute("SELECT listing_id FROM listings")}
+    fresh = [row.listing_id for row in rows if row.listing_id not in existing]
+
+    for row in rows:
+        conn.execute(
+            """
+            INSERT INTO listings
+                (listing_id, first_seen, last_seen, title, price, miles,
+                 location, url, year, raw_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(listing_id) DO UPDATE SET
+                last_seen = excluded.last_seen,
+                title = excluded.title,
+                price = excluded.price,
+                miles = COALESCE(excluded.miles, listings.miles),
+                location = excluded.location,
+                raw_json = excluded.raw_json
+            """,
+            (
+                row.listing_id,
+                now,
+                now,
+                row.title,
+                row.price,
+                row.miles,
+                row.location,
+                row.url,
+                row.year,
+                json.dumps(asdict(row), sort_keys=True),
+            ),
+        )
+        _snapshot_if_price_changed(conn, row, now)
+    conn.commit()
+    return fresh
+
+
+def set_meta(conn: sqlite3.Connection, key: str, value: str) -> None:
+    conn.execute(
+        "INSERT INTO meta (key, value) VALUES (?, ?)"
+        " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        (key, value),
+    )
+    conn.commit()
+
+
+def get_meta(conn: sqlite3.Connection, key: str) -> str | None:
+    (value,) = conn.execute(
+        "SELECT value FROM meta WHERE key = ?", (key,)
+    ).fetchone() or (None,)
+    return value
+
+
+def _snapshot_if_price_changed(
+    conn: sqlite3.Connection, row: ListingRow, now: str
+) -> None:
+    """Price history records actual changes only, never noise."""
+    (last_price,) = conn.execute(
+        "SELECT price FROM listing_snapshots WHERE listing_id = ?"
+        " ORDER BY seen_at DESC, rowid DESC LIMIT 1",
+        (row.listing_id,),
+    ).fetchone() or (None,)
+    if last_price != row.price:
+        conn.execute(
+            "INSERT INTO listing_snapshots (listing_id, seen_at, price)"
+            " VALUES (?, ?, ?)",
+            (row.listing_id, now, row.price),
+        )
+
+
+def record_watch_hits(
+    conn: sqlite3.Connection, listing_ids: list[str], watch_name: str, now: str | None = None
+) -> list[str]:
+    """Attribute listings to a watch, many-to-many. Returns first-time hits."""
+    now = now or utcnow_iso()
+    new_hits: list[str] = []
+    for listing_id in listing_ids:
+        known = conn.execute(
+            "SELECT 1 FROM watch_hits WHERE listing_id = ? AND watch_name = ?",
+            (listing_id, watch_name),
+        ).fetchone()
+        if known:
+            conn.execute(
+                "UPDATE watch_hits SET last_hit_at = ?"
+                " WHERE listing_id = ? AND watch_name = ?",
+                (now, listing_id, watch_name),
+            )
+        else:
+            conn.execute(
+                "INSERT INTO watch_hits (listing_id, watch_name, first_hit_at, last_hit_at)"
+                " VALUES (?, ?, ?, ?)",
+                (listing_id, watch_name, now, now),
+            )
+            new_hits.append(listing_id)
+    conn.commit()
+    return new_hits
+
+
+def count_for_watch(conn: sqlite3.Connection, watch_name: str) -> int:
+    return conn.execute(
+        "SELECT COUNT(*) FROM watch_hits WHERE watch_name = ?", (watch_name,)
+    ).fetchone()[0]
+
+
+def set_listing_status(conn: sqlite3.Connection, listing_id: str, status: str) -> None:
+    if status not in TRIAGE_STATUSES:
+        raise ValueError(f"unknown triage status: {status!r}")
+    conn.execute(
+        "UPDATE listings SET status = ? WHERE listing_id = ?", (status, listing_id)
+    )
+    conn.commit()
+
+
+def set_photo_url(conn: sqlite3.Connection, listing_id: str, photo_url: str) -> None:
+    """First write wins, like detail_html: re-extraction never overwrites."""
+    conn.execute(
+        "UPDATE listings SET photo_url = ? WHERE listing_id = ? AND photo_url IS NULL",
+        (photo_url, listing_id),
+    )
+    conn.commit()
+
+
+def get_listing(conn: sqlite3.Connection, listing_id: str) -> dict | None:
+    row = conn.execute(
+        "SELECT listing_id, title, price, miles, location, url, year, seller_type,"
+        " posted_at, updated_at, status, photo_url"
+        " FROM listings WHERE listing_id = ?",
+        (listing_id,),
+    ).fetchone()
+    if row is None:
+        return None
+    return dict(row)
+
+
+def prev_price(conn: sqlite3.Connection, listing_id: str) -> int | None:
+    """The most recent recorded price that differs from the current one.
+
+    Snapshots store every actual change; the latest row equals the current
+    price, so the drop badge is this value minus the current price. None
+    when the car never changed price (no drop, no badge).
+    """
+    current = conn.execute(
+        "SELECT price FROM listings WHERE listing_id = ?", (listing_id,)
+    ).fetchone()
+    if current is None or current["price"] is None:
+        return None
+    rows = conn.execute(
+        "SELECT price FROM listing_snapshots WHERE listing_id = ?"
+        " ORDER BY seen_at DESC, rowid DESC",
+        (listing_id,),
+    ).fetchall()
+    for row in rows:
+        if row["price"] is not None and row["price"] != current["price"]:
+            return row["price"]
+    return None

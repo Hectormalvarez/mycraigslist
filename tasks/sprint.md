@@ -137,7 +137,7 @@ _Superseded 2026-12-01 — kept for the record; see Sprint 6._
 ### Milestones (one commit per milestone, tests included)
 
 - [x] M1 docs: ADR-008 + US-007R supersession; sprints 4–5 ledger closed — ~1h
-- [ ] M2 store v2: v2 schema (`watches`/`watch_hits`/`poll_health`/triage columns), idempotent v1→v2 migration rehearsed on a live-DB copy, watch CRUD + hits + health helpers — ~3h
+- [x] M2 store v2: v2 schema (`watches`/`watch_hits`/`poll_health`/triage columns), idempotent v1→v2 migration rehearsed on a live-DB copy, watch CRUD + hits + health helpers — ~3h
 - [ ] M3 scraper: async fetch + parse + photo extraction, guard (≤10 detail fetches/cycle, `min_price` bait filter), stagger math, zero-result canary — ~3h
 - [ ] M4 telegram layer: PTB wiring, `setMyCommands`, startup card, bare-URL paste → setup card with budget-preset keys, all callback handlers, triage button edits — ~4h
 - [ ] M5 manager + outbox + drops: per-watch jittered tasks, new-watch baseline-3, delivery outbox with retry, price-crossing pushes — ~3h
