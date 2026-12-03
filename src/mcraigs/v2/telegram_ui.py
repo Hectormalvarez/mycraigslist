@@ -96,8 +96,12 @@ class Bridge:
         self.live.bot = app.bot
         # One message, always: a restart rewrites the card that is already
         # there instead of greeting the chat a second time.
+        log.info(
+            "live message: id=%s view=%s", self.live.message_id, self.live.view
+        )
         text, markup = self._home_view()
         await self.live.show(text, markup, view="home")
+        log.info("live message after startup: id=%s view=%s", self.live.message_id, self.live.view)
 
     def _register(self) -> None:
         self.app.add_handler(CommandHandler("home", self.cmd_home))
@@ -109,8 +113,21 @@ class Bridge:
         self.app.add_handler(CallbackQueryHandler(self.on_callback))
 
     def _is_owner(self, update: Update) -> bool:
+        """Only the owner's chat is served - and a rejection is never silent.
+
+        This used to `return False` with no trace, which is indistinguishable
+        from a bot that is down: the message arrives, nothing happens, and the
+        log says nothing at all. A refused update now names itself.
+        """
         chat = update.effective_chat
-        return chat is not None and str(chat.id) == self.settings.chat_id
+        if chat is not None and str(chat.id) == self.settings.chat_id:
+            return True
+        log.warning(
+            "ignoring update from chat %s (owner is %s)",
+            getattr(chat, "id", None),
+            self.settings.chat_id,
+        )
+        return False
 
     async def _reply(
         self,
