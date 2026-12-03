@@ -99,6 +99,98 @@ def test_custom_input_parsers_and_url_rewrites():
     assert "radius" not in stripped
 
 
+def test_listed_by_is_a_server_side_filter_on_the_url():
+    assert urlseed.purveyor_from_url("https://x.test/s?purveyor=owner") == "owner"
+    assert urlseed.purveyor_from_url("https://x.test/s?purveyor=dealer") == "dealer"
+    assert urlseed.purveyor_from_url("https://x.test/s?purveyor=weird") is None
+    assert urlseed.purveyor_from_url("https://x.test/s?query=civic") is None
+
+    owner_only = "https://x.test/s?query=civic&purveyor=owner"
+    assert "purveyor=dealer" in urlseed.replace_params(owner_only, purveyor="dealer")
+    assert "purveyor" not in urlseed.replace_params(owner_only, purveyor=None)
+    # the rest of the search survives every toggle
+    assert "query=civic" in urlseed.replace_params(owner_only, purveyor=None)
+
+
+def test_the_setup_card_shows_and_marks_the_listed_by_choice():
+    seed = urlseed.Seed(
+        url="https://x.test/s?query=civic&purveyor=owner",
+        query="civic",
+        owner_only=True,
+        suggested_name="civic",
+    )
+    text, markup = cards.setup_card(seed, 10000, 120000)
+    assert "Listed by: owner" in text
+    listed = markup["inline_keyboard"][3]
+    assert [b["callback_data"] for b in listed] == [
+        "st:civic:10000:120000:y:o",
+        "st:civic:10000:120000:y:d",
+        "st:civic:10000:120000:y:a",
+    ]
+    assert listed[0]["text"].endswith("\u2713")  # the active one is marked
+    assert not listed[1]["text"].endswith("\u2713")
+    assert all(len(b["callback_data"]) <= 64 for row in markup["inline_keyboard"] for b in row)
+
+
+def test_listed_by_taps_rewrite_the_url_and_the_next_poll_uses_it(tmp_path):
+    s = settings_mod.load_settings(write_settings(tmp_path, MINIMAL))
+    conn = store.connect(tmp_path / "cars.db")
+    bridge = Bridge(s, conn)
+    base = "https://austin.craigslist.org/search/cta?query=honda+odyssey&postal=78759"
+    seed = urlseed.find_seed(base, set())
+    bridge.pending_setup = dataclasses.replace(seed, suggested_name="odyssey")
+
+    dealer = _Query()
+    asyncio.run(
+        bridge._setup_callback(
+            dealer, ["st", "odyssey", "8000", "140000", "y", "d"]
+        )
+    )
+    assert "Listed by: dealer" in dealer.text
+    assert "purveyor=dealer" in bridge.pending_setup.url
+    assert "postal=78759" in bridge.pending_setup.url  # the area survives
+
+    anyone = _Query()
+    asyncio.run(
+        bridge._setup_callback(
+            anyone, ["st", "odyssey", "8000", "140000", "y", "a"]
+        )
+    )
+    assert "Listed by: anyone" in anyone.text
+    assert "purveyor" not in bridge.pending_setup.url
+
+    asyncio.run(
+        bridge._setup_callback(anyone, ["st", "odyssey", "8000", "140000", "go"])
+    )
+    stored = watches.get_watch(conn, "odyssey")
+    assert "purveyor" not in stored.url  # what the poller fetches
+    assert "query=honda+odyssey" in stored.url
+
+
+def test_changing_who_may_list_bounds_the_pool_like_a_keyword_edit(tmp_path):
+    from mcraigs.v2 import market
+
+    conn = store.connect(tmp_path / "cars.db")
+    owner_url = "https://x.test/s?query=civic&purveyor=owner"
+    watches.upsert_watch(conn, "civic", owner_url, 12000, None)
+    assert store.watch_versions(conn, "civic")[-1]["reason"] == "created"
+
+    # one car the owner-only search returned, hit before the toggle
+    _seed_hit(conn, "c1", "2012 Honda Civic", 6000, 100000, 2012, "civic",
+              posted_at=store.utcnow_iso())
+    conn.execute("UPDATE watch_hits SET last_hit_at = '2020-01-01T00:00:00+00:00'")
+    conn.commit()
+
+    watches.upsert_watch(conn, "civic", "https://x.test/s?query=civic&purveyor=dealer",
+                         12000, None)
+    versions = store.watch_versions(conn, "civic")
+    assert [v["reason"] for v in versions] == ["created", "purveyor"]
+
+    # a different set of cars is a different pool, but nothing was deleted
+    assert market.load_cohort(conn, watch="civic").tracked == 0
+    assert store.count_for_watch(conn, "civic") == 1
+
+
 def test_keyword_parsing_reads_and_normalizes_the_query_param():
     assert urlseed.keywords_from_url("https://x.test/s?query=honda+civic&radius=50") == "honda civic"
     assert urlseed.keywords_from_url("https://x.test/s?radius=50") is None
@@ -187,10 +279,13 @@ def test_settings_missing_token_rejected(tmp_path):
 
 def test_setup_card_is_lower_higher_custom_per_row():
     seed = urlseed.Seed(
-        url="u", query="honda civic", owner_only=True, suggested_name="honda-civic"
+        url="https://x.test/s?purveyor=owner",
+        query="honda civic",
+        owner_only=True,
+        suggested_name="honda-civic",
     )
     text, markup = cards.setup_card(seed, 10000, 120000)
-    assert "honda civic" in text and "owner only" in text
+    assert "honda civic" in text and "Listed by: owner" in text
     rows = markup["inline_keyboard"]
     assert [len(row) for row in rows[:3]] == [3, 3, 3]  # lower, higher, custom
     assert rows[0][0]["callback_data"].endswith(":p:8000")

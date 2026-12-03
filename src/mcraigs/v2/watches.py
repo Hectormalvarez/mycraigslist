@@ -124,9 +124,15 @@ def upsert_watch(
         # Re-tapping the same limits must not spam the trail: only a real
         # change is recorded, and a changed query is what makes it "keywords".
         changed_query = urlseed.keywords_from_url(previous.url) != urlseed.keywords_from_url(url)
-        _record_version(
-            conn, name, url, max_price, max_miles, "keywords" if changed_query else "limits"
+        changed_listing_by = urlseed.purveyor_from_url(
+            previous.url
+        ) != urlseed.purveyor_from_url(url)
+        reason = (
+            "keywords"
+            if changed_query
+            else "purveyor" if changed_listing_by else "limits"
         )
+        _record_version(conn, name, url, max_price, max_miles, reason)
     return created
 
 

@@ -458,6 +458,24 @@ class Bridge:
             )
             return
 
+        if verb == "y":
+            if seed is None or seed.suggested_name != name:
+                await query.answer("This card expired - paste the URL again.")
+                return
+            purveyor = {"o": "owner", "d": "dealer"}.get(parts[5])  # 'a' -> anyone
+            seed = dataclasses.replace(
+                seed,
+                owner_only=purveyor == "owner",
+                # `purveyor` is the search's own filter, so it belongs in the URL
+                # like the keywords do - not in a column that only some pages read.
+                url=urlseed.replace_params(seed.url, purveyor=purveyor),
+            )
+            self.pending_setup = seed
+            text, markup = cards.setup_card(seed, price, miles)
+            await query.edit_message_text(text, reply_markup=markup)
+            await query.answer()
+            return
+
         if verb == "a":
             if seed is None or seed.suggested_name != name:
                 await query.answer("This card expired - paste the URL again.")

@@ -165,11 +165,13 @@ def search_since(conn, watch: str) -> str | None:
     simply stop counting as what this search sees now.
 
     Budget and rename changes do not move it: the search still returns the same
-    cars, only the filter on them changed.
+    cars, only the filter on them changed. Changing who may list (owner /
+    dealer) does move it - Craigslist filters it server-side, so it returns a
+    different set of cars.
     """
     row = conn.execute(
         "SELECT changed_at FROM watch_history"
-        " WHERE watch_name = ? AND reason IN ('created', 'adopted', 'keywords')"
+        " WHERE watch_name = ? AND reason IN ('created', 'adopted', 'keywords', 'purveyor')"
         " ORDER BY id DESC LIMIT 1",
         (watch,),
     ).fetchone()
@@ -668,6 +670,7 @@ def search_context(
     ).fetchone()
     return {
         "keywords": urlseed.keywords_from_url(row["url"]),
+        "purveyor": urlseed.purveyor_from_url(row["url"]),
         "max_price": row["max_price"],
         "max_miles": row["max_miles"],
         "paused": bool(row["paused"]),

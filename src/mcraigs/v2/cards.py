@@ -10,7 +10,7 @@ from __future__ import annotations
 import html
 
 from mcraigs.v2 import market, store, watches
-from mcraigs.v2.urlseed import Seed
+from mcraigs.v2.urlseed import Seed, purveyor_from_url
 
 PRICE_PRESETS = (8000, 10000, 12000, 15000)
 MILES_PRESETS = (100000, 120000, 150000)
@@ -70,7 +70,8 @@ def startup_card(watch_count: int) -> str:
 
 def setup_card(seed: Seed, max_price: int | None, max_miles: int | None) -> tuple[str, dict]:
     """The paste-a-URL confirmation: budgets as presets, then activate."""
-    owner = " (owner only)" if seed.owner_only else ""
+    purveyor = purveyor_from_url(seed.url)
+    listed = purveyor or "anyone"
     area_bits = []
     if seed.postal:
         area_bits.append(seed.postal)
@@ -79,10 +80,11 @@ def setup_card(seed: Seed, max_price: int | None, max_miles: int | None) -> tupl
     area = f"\u2022 Area: {', '.join(area_bits)}\n" if area_bits else ""
     text = (
         "\U0001f50d New watch detected\n"
-        f"\u2022 Keywords: {html.escape(seed.query)}{owner}\n"
+        f"\u2022 Keywords: {html.escape(seed.query)}\n"
         f"{area}"
         f"\u2022 Name: {seed.suggested_name}\n"
         f"\u2022 Budget: \u2264{_money(max_price)} \u00b7 \u2264{_miles(max_miles)}\n"
+        f"\u2022 Listed by: {listed}\n"
         "Tap to set limits or activate:"
     )
     prefix = f"st:{seed.suggested_name}:{_encode(max_price)}:{_encode(max_miles)}"
@@ -104,11 +106,24 @@ def setup_card(seed: Seed, max_price: int | None, max_miles: int | None) -> tupl
         {"text": f"r {high_radius} mi", "callback_data": f"{prefix}:a:{high_radius}"},
         {"text": "\u270f\ufe0f Area", "callback_data": f"{prefix}:a:c"},
     ]
+
+    def listed_button(label: str, token: str, active: bool) -> dict:
+        return {
+            "text": f"{label} \u2713" if active else label,
+            "callback_data": f"{prefix}:y:{token}",
+        }
+
+    listed_row = [
+        listed_button("\U0001f464 Owner", "o", purveyor == "owner"),
+        listed_button("\U0001f3ea Dealer", "d", purveyor == "dealer"),
+        listed_button("\U0001f465 Anyone", "a", purveyor is None),
+    ]
     return text, {
         "inline_keyboard": [
             price_row,
             miles_row,
             area_row,
+            listed_row,
             [
                 {"text": "\u2705 Start Watching", "callback_data": f"{prefix}:go"},
                 {"text": "\U0001f50e Keywords", "callback_data": f"{prefix}:q:c"},
@@ -134,7 +149,8 @@ def watches_card(
     for watch, stats in items:
         state = " \u23f8" if watch.paused else ""
         keywords = stats.get("keywords") or "any car"
-        lines.append(f"\u2022 {watch.name}{state} \u2014 {keywords}")
+        listed = f" \u00b7 {stats['purveyor']}" if stats.get("purveyor") else ""
+        lines.append(f"\u2022 {watch.name}{state} \u2014 {keywords}{listed}")
         footer = (
             f"   \u2264{_money(watch.max_price)} / {_miles(watch.max_miles)}"
             f" \u00b7 {stats.get('in_budget', 0)} in budget"
@@ -362,8 +378,9 @@ def _header(page: str, data: dict) -> str:
     search = data.get("search") or {}
     cap = _k(cohort.max_price) if cohort.max_price else "any price"
     miles = f" / {_miles(cohort.max_miles)}" if cohort.max_miles else ""
+    listed = f" \u00b7 {search['purveyor']}" if search.get("purveyor") else ""
     text = (
-        f"\U0001f4ca Market \u00b7 {_scope_label(cohort)} \u00b7 \u2264{cap}{miles}\n"
+        f"\U0001f4ca Market \u00b7 {_scope_label(cohort)}{listed} \u00b7 \u2264{cap}{miles}\n"
         f"{MARKET_TITLES[page]} \u00b7 {cohort.in_budget} in budget"
         f" \u00b7 {cohort.active} active \u00b7 {cohort.unique} unique"
     )

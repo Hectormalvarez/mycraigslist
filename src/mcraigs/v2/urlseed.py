@@ -70,6 +70,20 @@ def keywords_from_url(url: str) -> str | None:
     return re.sub(r"\s+", " ", value).strip() or None
 
 
+def purveyor_from_url(url: str) -> str | None:
+    """Who is listing: 'owner', 'dealer', or None for anyone.
+
+    Craigslist filters this server-side via `purveyor`, so it is the only
+    honest way to filter by seller: `listings.seller_type` is known only for
+    rows whose detail page has been read (519 of 709 on the live box), and it
+    can only ever be 'owner' while the search itself excludes dealers.
+    """
+    parsed = urlparse(url)
+    value = dict(parse_qsl(parsed.query, keep_blank_values=True)).get("purveyor", "")
+    value = value.strip().lower()
+    return value if value in ("owner", "dealer") else None
+
+
 def replace_params(url: str, **updates: str | None) -> str:
     """Set/replace query params on a seed URL; None removes a key."""
     parsed = urlparse(url)
