@@ -1,0 +1,239 @@
+"""v2 Telegram UI: thin PTB glue over cards + store (ADR-008).
+
+Handlers only marshal: read update -> call watches/store/cards -> send or
+edit. All rendering lives in cards.py (pure, tested). Owner-only by chat id.
+"""
+
+from __future__ import annotations
+
+import logging
+
+from telegram import BotCommand, Update
+from telegram.ext import (
+    Application,
+    ApplicationBuilder,
+    CallbackQueryHandler,
+    CommandHandler,
+    ContextTypes,
+    MessageHandler,
+    filters,
+)
+
+from mcraigs.v2 import cards, store, urlseed, watches
+from mcraigs.v2.settings import Settings
+
+log = logging.getLogger(__name__)
+
+
+class Bridge:
+    """One owner chat, one connection, one pending flow slot at a time."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        conn,  # noqa: ANN001 - sqlite3.Connection
+        on_watch_created=None,  # callable: kick a baseline poll (M5)
+    ) -> None:
+        self.settings = settings
+        self.conn = conn
+        self.on_watch_created = on_watch_created or (lambda watch: None)
+        self.pending_setup: urlseed.Seed | None = None
+        self.pending_rename_of: str | None = None
+        self.app: Application = (
+            ApplicationBuilder()
+            .token(settings.bot_token)
+            .post_init(self._post_init)
+            .build()
+        )
+        self._register()
+
+    async def _post_init(self, app: Application) -> None:
+        await app.bot.set_my_commands(
+            [
+                BotCommand("watches", "dashboard: pause, edit, drop"),
+                BotCommand("shortlist", "your saved cars"),
+            ]
+        )
+        await app.bot.send_message(
+            chat_id=int(self.settings.chat_id),
+            text=cards.startup_card(watches.count_watches(self.conn)),
+        )
+
+    def _register(self) -> None:
+        self.app.add_handler(CommandHandler("watches", self.cmd_watches))
+        self.app.add_handler(CommandHandler("start", self.cmd_watches))
+        self.app.add_handler(CommandHandler("shortlist", self.cmd_shortlist))
+        self.app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, self.on_text))
+        self.app.add_handler(CallbackQueryHandler(self.on_callback))
+
+    def _is_owner(self, update: Update) -> bool:
+        chat = update.effective_chat
+        return chat is not None and str(chat.id) == self.settings.chat_id
+
+    async def _reply(self, context: ContextTypes.DEFAULT_TYPE, text: str, markup=None) -> None:
+        await context.bot.send_message(
+            chat_id=int(self.settings.chat_id), text=text, reply_markup=markup
+        )
+
+    def _watches_view(self) -> tuple[str, dict]:
+        items = [(w, store.count_for_watch(self.conn, w.name)) for w in watches.list_watches(self.conn)]
+        return cards.watches_card(items)
+
+    async def cmd_watches(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not self._is_owner(update):
+            return
+        text, markup = self._watches_view()
+        await self._reply(context, text, markup)
+
+    async def cmd_shortlist(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not self._is_owner(update):
+            return
+        rows = [
+            dict(row)
+            for row in self.conn.execute(
+                "SELECT title, price, url FROM listings"
+                " WHERE status = ? ORDER BY last_seen DESC",
+                (store.STATUS_SHORTLISTED,),
+            )
+        ]
+        await self._reply(context, cards.shortlist_card(rows))
+
+    async def on_text(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """Rename answers, URL pastes, and the usage fallback."""
+        if not self._is_owner(update):
+            return
+        text = (update.message.text or "").strip()
+
+        if self.pending_rename_of is not None:
+            old = self.pending_rename_of
+            self.pending_rename_of = None
+            try:
+                if watches.rename_watch(self.conn, old, text):
+                    await self._reply(context, f"Renamed to {watches.validate_name(text)}.")
+                else:
+                    await self._reply(context, f"A watch named {text!r} already exists - try another name.")
+            except ValueError as exc:
+                await self._reply(context, f"That name does not work: {exc}. Send another.")
+            return
+
+        existing = {w.name for w in watches.list_watches(self.conn)}
+        seed = urlseed.find_seed(text, existing)
+        if seed is None:
+            await self._reply(context, cards.usage_card())
+            return
+        self.pending_setup = seed
+        card_text, markup = cards.setup_card(seed, None, None)
+        await self._reply(context, card_text, markup)
+
+    async def on_callback(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not self._is_owner(update):
+            return
+        query = update.callback_query
+        data = query.data or ""
+        parts = data.split(":")
+        try:
+            if parts[0] == "st":
+                await self._setup_callback(query, parts)
+            elif parts[0] == "wk" and len(parts) == 3:
+                await self._watch_callback(query, parts[1], parts[2])
+            elif parts[0] == "tg" and len(parts) == 3:
+                await self._triage_callback(query, parts[1], parts[2])
+            else:
+                await query.answer("Unknown action.")
+        except Exception:  # noqa: BLE001 - a bad tap must never kill polling
+            log.exception("callback failed: %s", data)
+            await query.answer("Something went wrong - try again.")
+
+    async def _setup_callback(self, query, parts: list[str]) -> None:
+        # st:{name}:{price}:{miles}:{verb}[:{value}]
+        _, name, price_raw, miles_raw, verb = parts[:5]
+        price = cards._decode(price_raw)
+        miles = cards._decode(miles_raw)
+        seed = self.pending_setup
+
+        if verb in ("p", "m"):
+            value = cards._decode(parts[5])
+            if seed is None or seed.suggested_name != name:
+                await query.answer("This card expired - paste the URL again.")
+                return
+            price = value if verb == "p" else price
+            miles = value if verb == "m" else miles
+            text, markup = cards.setup_card(seed, price, miles)
+            await query.edit_message_text(text, reply_markup=markup)
+            await query.answer()
+            return
+
+        if verb == "rn":
+            self.pending_rename_of = name
+            await query.answer()
+            await query.message.reply_text("Send the new name (lowercase letters, digits, dashes).")
+            return
+
+        if verb == "go":
+            if seed is None or seed.suggested_name != name:
+                await query.answer("This card expired - paste the URL again.")
+                return
+            try:
+                watches.upsert_watch(self.conn, name, seed.url, price, miles)
+            except ValueError as exc:
+                await query.answer(str(exc), show_alert=True)
+                return
+            self.pending_setup = None
+            miles_txt = f"{miles // 1000}k mi" if miles else "any miles"
+            await query.edit_message_text(
+                f"\u2705 Watching {name} - \u2264${price:,} \u00b7 {miles_txt}."
+                " First scan starts now."
+            )
+            await query.answer()
+            self.on_watch_created(watches.get_watch(self.conn, name))
+            return
+
+        await query.answer("Unknown action.")
+
+    async def _watch_callback(self, query, name: str, action: str) -> None:
+        watch = watches.get_watch(self.conn, name)
+        if watch is None:
+            await query.answer("No such watch - it may have been dropped.")
+            return
+        if action in ("pause", "resume"):
+            watches.set_paused(self.conn, name, action == "pause")
+        elif action == "drop":
+            watches.delete_watch(self.conn, name)
+        elif action == "edit":
+            seed = urlseed.Seed(
+                url=watch.url,
+                query=name,
+                owner_only=False,
+                suggested_name=watch.name,
+            )
+            text, markup = cards.setup_card(seed, watch.max_price, watch.max_miles)
+            await query.edit_message_text(text, reply_markup=markup)
+            await query.answer()
+            return
+        text, markup = self._watches_view()
+        await query.edit_message_text(text, reply_markup=markup)
+        await query.answer()
+
+    async def _triage_callback(self, query, listing_id: str, action: str) -> None:
+        status = {
+            "shortlist": store.STATUS_SHORTLISTED,
+            "unshortlist": store.STATUS_NEW,
+            "hide": store.STATUS_HIDDEN,
+            "unhide": store.STATUS_NEW,
+        }.get(action)
+        if status is None:
+            await query.answer("Unknown action.")
+            return
+        store.set_listing_status(self.conn, listing_id, status)
+        listing = store.get_listing(self.conn, listing_id)
+        if listing is not None and query.message is not None:
+            _, markup = cards.alert_card(listing, "")
+            await query.edit_message_reply_markup(
+                cards.triage_confirmed(markup, listing_id, status)
+            )
+        verb = {
+            store.STATUS_SHORTLISTED: "Shortlisted",
+            store.STATUS_HIDDEN: "Hidden",
+            store.STATUS_NEW: "Back in play",
+        }[status]
+        await query.answer(verb)

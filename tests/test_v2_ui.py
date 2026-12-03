@@ -1,0 +1,132 @@
+"""US-007R M4: urlseed parsing, settings, cards, PTB wiring smoke test."""
+
+import pytest
+
+from mcraigs.v2 import cards, store, urlseed, watches
+from mcraigs.v2 import settings as settings_mod
+from mcraigs.v2.telegram_ui import Bridge
+
+
+def test_urlseed_strips_budget_params_keeps_the_rest():
+    text = (
+        "check this https://austin.craigslist.org/search/cta?query=honda+civic"
+        "&purveyor=owner&max_price=12000&max_auto_miles=150000 too"
+    )
+    seed = urlseed.find_seed(text, existing_names=set())
+    assert seed is not None
+    assert "max_price" not in seed.url and "max_auto_miles" not in seed.url
+    assert "query=honda+civic" in seed.url and "purveyor=owner" in seed.url
+    assert seed.query == "honda civic"
+    assert seed.owner_only is True
+    assert seed.suggested_name == "honda-civic"
+
+
+def test_urlseed_name_collision_gets_suffix():
+    seed = urlseed.find_seed(
+        "https://x.craigslist.org/search/cta?query=civic", existing_names={"civic"}
+    )
+    assert seed.suggested_name == "civic-2"
+
+
+def test_urlseed_without_url_is_none():
+    assert urlseed.find_seed("hello bot", set()) is None
+
+
+def write_settings(tmp_path, toml):
+    path = tmp_path / "settings.toml"
+    path.write_text(toml)
+    return path
+
+
+MINIMAL = '[telegram]\nbot_token = "123:TOK"\nchat_id = "42"\n'
+
+
+def test_settings_minimal(tmp_path):
+    s = settings_mod.load_settings(write_settings(tmp_path, MINIMAL))
+    assert s.chat_id == "42" and s.min_price == 1500 and s.seed_url is None
+
+
+def test_settings_legacy_seed_keys(tmp_path):
+    toml = (
+        MINIMAL
+        + '[craigslist]\nsearch_url = "https://x.test/s"\n'
+        + "[budget]\nmax_price = 9000\nmax_miles = 100000\n"
+    )
+    s = settings_mod.load_settings(write_settings(tmp_path, toml))
+    assert s.seed_url == "https://x.test/s" and s.seed_max_price == 9000
+
+
+def test_settings_missing_token_rejected(tmp_path):
+    toml = '[telegram]\nbot_token = ""\nchat_id = "42"\n'
+    with pytest.raises(settings_mod.ConfigError):
+        settings_mod.load_settings(write_settings(tmp_path, toml))
+
+
+def test_setup_card_marks_choice_and_callbacks_are_small():
+    seed = urlseed.Seed(
+        url="u", query="honda civic", owner_only=True, suggested_name="honda-civic"
+    )
+    text, markup = cards.setup_card(seed, 12000, 120000)
+    assert "honda civic" in text and "owner only" in text
+    flat = [b for row in markup["inline_keyboard"] for b in row]
+    assert len([b for b in flat if b["text"].startswith("\u2713")]) == 2  # both marked
+    assert all(len(b.get("callback_data", "")) <= 64 for b in flat)
+    verbs = [b["callback_data"].rsplit(":", 1)[-1] for b in flat]
+    assert "go" in verbs and "rn" in verbs
+
+
+def test_watches_card_rows_and_toggle(tmp_path):
+    conn = store.connect(tmp_path / "cars.db")
+    watches.upsert_watch(conn, "civic", "https://x.test/c", 12000, 140000)
+    watches.set_paused(conn, "civic", True)
+    items = [(w, 34) for w in watches.list_watches(conn)]
+    text, markup = cards.watches_card(items)
+    assert "1/5" in text and "1 paused" in text and "34 seen" in text
+    toggle = markup["inline_keyboard"][0][0]
+    assert toggle["text"] == "Resume" and toggle["callback_data"] == "wk:civic:resume"
+    assert "No watches yet" in cards.watches_card([])[0]
+
+
+def test_alert_card_drop_badge_and_triage_swap():
+    listing = {
+        "listing_id": "A",
+        "title": "2019 Civic",
+        "price": 11800,
+        "miles": 104000,
+        "location": "north austin",
+        "seller_type": "owner",
+        "url": "https://x.test/A",
+    }
+    text, markup = cards.alert_card(listing, "civic", prev_price=12500)
+    assert "-$700 drop" in text and "civic" in text and "104,000 mi" in text
+    callbacks = {
+        b.get("callback_data")
+        for b in markup["inline_keyboard"][0]
+        if b.get("callback_data")
+    }
+    assert callbacks == {"tg:A:shortlist", "tg:A:hide"}
+
+    swapped = cards.triage_confirmed(markup, "A", store.STATUS_SHORTLISTED)
+    labels = [b["text"] for b in swapped["inline_keyboard"][0]]
+    assert any("Shortlisted \u2713" in label for label in labels)
+
+    unswapped = cards.triage_confirmed(swapped, "A", store.STATUS_NEW)
+    labels = [b["text"] for b in unswapped["inline_keyboard"][0]]
+    assert any(label.endswith("Shortlist") for label in labels)
+
+
+def test_shortlist_and_usage_cards():
+    assert "empty" in cards.shortlist_card([])
+    text = cards.shortlist_card(
+        [{"title": "Civic", "price": 9000, "url": "https://x.test/A"}]
+    )
+    assert "Civic" in text and "$9,000" in text
+    assert "pasted Craigslist" in cards.usage_card()
+
+
+def test_bridge_wires_offline(tmp_path):
+    s = settings_mod.load_settings(write_settings(tmp_path, MINIMAL))
+    conn = store.connect(tmp_path / "cars.db")
+    bridge = Bridge(s, conn)
+    handlers = bridge.app.handlers[0]
+    assert len(handlers) >= 5  # watches/start, shortlist, text, callbacks
