@@ -132,7 +132,7 @@ _Superseded 2026-12-01 — kept for the record; see Sprint 6._
 
 ## Sprint 6 — US-007R v2 rebuild (Gate 4 passed: owner path C, rewrite authority granted)
 
-**Status: IN PROGRESS (2026-12-01).** Story: `docs/stories/US-007R.md`. Architecture: ADR-008 (accepted). The live v1 container on usrv-01 keeps running untouched until M6.
+**Status: PAUSED mid-sprint (2026-12-01, after M2) — resuming in a new session. Read ADR-008 + US-007R, then start at M3.** Story: `docs/stories/US-007R.md`. Architecture: ADR-008 (accepted). The live v1 container on usrv-01 keeps running untouched until M6.
 
 ### Milestones (one commit per milestone, tests included)
 
