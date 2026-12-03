@@ -196,7 +196,7 @@ _Superseded 2026-12-01 — kept for the record; see Sprint 6._
 
 ## Sprint 9 — US-012 keyword editing + US-013 `/market` drill-down (owner: "make /market more interactive… click to see the cars and dive into them down to the car", "i want to add in keyword searching", "keep all the data")
 
-**Status: BUILT (2026-12-02). 138 tests green. Deploy to usrv-01 pending.** Stories: `docs/stories/US-012.md`, `docs/stories/US-013.md`. Architecture: ADR-011 (accepted).
+**Status: DEPLOYED (2026-12-02).** Pushed and rebuilt on usrv-01 at `18313ef`; DB backed up to `data/cars.db.pre-us012` first. Startup clean: `watch_history: adopted 1 existing watch(es)` then `Application started`; the first poll after restart returned `ok=1` on `austin-odyssey`; 705 listings and 1 watch intact. Post-deploy render sweep against a snapshot of the live DB: **60 market pages + 48 car pages, 0 failures**, with every band button's count matching the list it opens. 139 tests green. Stories: `docs/stories/US-012.md`, `docs/stories/US-013.md`. Architecture: ADR-011 (accepted).
 
 ### Milestones (one commit per milestone, tests included)
 
