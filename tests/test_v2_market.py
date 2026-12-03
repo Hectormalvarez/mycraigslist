@@ -513,7 +513,10 @@ def test_scoped_nav_callbacks_carry_the_watch(conn):
             if "callback_data" in button
         ]
         pages = [cb for cb in callbacks if cb != "mk:home"]
-        assert pages and all(cb.startswith("mk:civic:") for cb in pages)
+        # Nav stays on mk:<watch>:<page>; band taps open cars on cr:<watch>:...
+        assert pages and all(
+            cb.startswith("mk:civic:") or cb.startswith("cr:civic:") for cb in pages
+        )
         assert all(len(cb.encode("utf-8")) <= 64 for cb in callbacks)
 
 
@@ -531,6 +534,137 @@ def test_nav_callbacks_fit_even_for_a_long_watch_name(conn):
             for button in row:
                 data = button.get("callback_data")
                 assert data is None or len(data.encode("utf-8")) <= 64
+
+
+# ---- drill-down: from a band to the cars in it ----------------------------
+
+
+def test_a_band_button_opens_exactly_that_bands_cars(conn):
+    add(conn, "b0", "2010 Honda Civic", 1800, miles=100000, year=2010, posted_at=ts(3))
+    add(conn, "b1", "2011 Honda Civic", 3900, miles=100000, year=2011, posted_at=ts(2))
+    add(conn, "b2", "2012 Honda Civic", 4100, miles=100000, year=2012, posted_at=ts(1))
+    watch(conn, "civic", 12000)
+    for lid in ("b0", "b1", "b2"):
+        hit(conn, lid, "civic")
+
+    _, markup = cards.market_card(
+        "overview", market.page_data(conn, "overview", now=NOW, watch="civic")
+    )
+    taps = [
+        button["callback_data"]
+        for row in markup["inline_keyboard"]
+        for button in row
+        if button.get("callback_data", "").startswith("cr:")
+    ]
+    assert taps == ["cr:civic:b0", "cr:civic:b1", "cr:civic:b2"]  # empty bands: no button
+
+    cars = market.page_data(conn, "car", now=NOW, watch="civic", band=2)["cars"]
+    assert [car["listing_id"] for car in cars["items"]] == ["b2"]
+    assert cars["total"] == 1 and cars["label"] == "4-6k"
+    # the band's own count and the list it opens always agree
+    bands = dict(market.price_bands(market.load_cohort(conn, watch="civic", now=NOW).rows,
+                                   ceiling=12000))
+    for index, (label, count) in enumerate(bands.items()):
+        listed = market.page_data(conn, "car", now=NOW, watch="civic", band=index)["cars"]
+        assert listed["total"] == count
+
+
+def test_car_list_pages_through_a_band_once(conn):
+    for index in range(11):
+        add(conn, f"c{index}", f"2012 Honda Civic {index}", 5000, miles=100000, year=2012,
+            posted_at=ts(index + 1))
+        hit(conn, f"c{index}", "civic")
+    watch(conn, "civic", 12000)
+
+    first = market.page_data(conn, "car", now=NOW, watch="civic", band=2)["cars"]
+    second = market.page_data(conn, "car", now=NOW, watch="civic", band=2, index=1)["cars"]
+    assert first["total"] == 11 and first["pages"] == 2
+    assert len(first["items"]) == 8 and len(second["items"]) == 3
+    listed = [car["listing_id"] for car in first["items"] + second["items"]]
+    assert len(set(listed)) == 11  # every car exactly once
+    assert listed[0] == "c0"  # newest first
+    clamped = market.page_data(conn, "car", now=NOW, watch="civic", band=2, index=99)["cars"]
+    assert clamped["index"] == 1  # out-of-range page lands on the last one
+
+
+def test_car_tokens_round_trip_and_junk_is_safe():
+    assert market.parse_car_token("b2p1") == (2, 1)
+    assert market.parse_car_token("b0") == (0, 0)
+    assert market.parse_car_token("p7") == (None, 7)
+    assert market.parse_car_token(None) == (None, 0)
+    assert market.parse_car_token("nonsense!") == (None, 0)
+    assert market.car_token(3, 4) == "b3p4"
+    assert market.car_token(None, 0) == "p0"
+    assert market.band_of(2000) == 0 and market.band_of(2001) == 1
+    assert market.band_of(None) is None and market.band_of(0) is None
+
+
+def test_car_page_reads_what_was_stored_and_says_unknown(conn):
+    add(conn, "full", "2012 Honda Civic <LX> & co", 6000, miles=120000, year=2012,
+        posted_at=ts(48), title_status="clean")
+    conn.execute(
+        "UPDATE listings SET attrs = ? WHERE listing_id = 'full'",
+        ('{"auto_bodytype":"sedan","auto_transmission":"automatic"}',),
+    )
+    conn.commit()
+    watch(conn, "civic", 12000)
+    hit(conn, "full", "civic")
+
+    text, markup = cards.car_card(market.car_detail(conn, "full", now=NOW), "civic")
+    assert "price  $6,000" in text and "miles  120,000 mi" in text
+    assert "year   2012" in text and "sedan" in text and "2d ago" in text
+    assert "&lt;LX&gt;" in text and "&amp;" in text  # escaped inside <pre>
+    assert "price  unknown" not in text and "miles  unknown" not in text
+    assert "seller unknown" in text  # the fixture stores no seller: never invented
+    assert "tg:full:shortlist" in [
+        b.get("callback_data") for row in markup["inline_keyboard"] for b in row
+    ]
+
+    add(conn, "bare", "CAR", 5800)
+    bare = cards.car_card(market.car_detail(conn, "bare", now=NOW), "civic")[0]
+    assert bare.count("unknown") >= 3  # never blank, never a zero
+
+
+def test_back_returns_to_the_screen_the_car_was_on(conn):
+    for index in range(10):
+        add(conn, f"c{index}", f"2012 Honda Civic {index}", 5000, miles=100000, year=2012,
+            posted_at=ts(index + 1))
+        hit(conn, f"c{index}", "civic")
+    watch(conn, "civic", 12000)
+
+    detail = market.car_detail(conn, "c9", now=NOW, watch="civic")  # oldest = last on page 2
+    assert detail["band"] == 2 and detail["page"] == 1
+    _, markup = cards.car_card(detail, "civic")
+    assert markup["inline_keyboard"][-1][0]["callback_data"] == "cr:civic:b2p1"
+
+
+def test_car_callbacks_fit_even_for_a_long_watch_name(conn):
+    name = "a" * 32
+    add(conn, "c1", "2012 Honda Civic", 6000, miles=100000, year=2012, posted_at=ts(2))
+    watch(conn, name, 12000)
+    hit(conn, "c1", name)
+
+    text, markup = cards.car_list_card(
+        market.page_data(conn, "car", now=NOW, watch=name, band=2)
+    )
+    detail = market.car_detail(conn, "c1", now=NOW, watch=name)
+    car_text, car_markup = cards.car_card(detail, name)
+    for board in (markup, car_markup):
+        for row in board["inline_keyboard"]:
+            for button in row:
+                assert len(button.get("callback_data", "").encode()) <= 64
+    assert len(text) < 3900 and len(car_text) < 3900
+    assert "<LX>" not in text  # no raw angle brackets reach Telegram's parser
+
+
+def test_the_unscoped_pool_still_reaches_its_cars(conn):
+    add(conn, "c1", "2012 Honda Civic", 6000, miles=100000, year=2012, posted_at=ts(2))
+    text, markup = cards.car_list_card(market.page_data(conn, "car", now=NOW, band=2))
+    assert "Honda Civic" in text
+    assert markup["inline_keyboard"][1][0]["callback_data"] == "cc:-:c1"
+    detail = market.car_detail(conn, "c1", now=NOW)
+    _, car_markup = cards.car_card(detail, None)
+    assert car_markup["inline_keyboard"][-1][0]["callback_data"] == "cr:-:b2p0"
 
 
 def test_scoped_pages_offer_a_way_back_to_the_chooser(conn):

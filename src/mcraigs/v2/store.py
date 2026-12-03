@@ -398,7 +398,7 @@ def update_detail(
 def get_listing(conn: sqlite3.Connection, listing_id: str) -> dict | None:
     row = conn.execute(
         "SELECT listing_id, title, price, miles, location, url, year, seller_type,"
-        " posted_at, updated_at, status, photo_url"
+        " posted_at, updated_at, status, photo_url, first_seen, title_status, attrs"
         " FROM listings WHERE listing_id = ?",
         (listing_id,),
     ).fetchone()

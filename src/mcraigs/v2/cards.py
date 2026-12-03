@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import html
 
-from mcraigs.v2 import store, watches
+from mcraigs.v2 import market, store, watches
 from mcraigs.v2.urlseed import Seed
 
 PRICE_PRESETS = (8000, 10000, 12000, 15000)
@@ -245,6 +245,12 @@ def usage_card() -> str:
 # ~34 characters so it fits a phone without horizontal scrolling.
 
 MARKET_PAGES = ("overview", "price", "years", "makes", "age", "value")
+# Cars live in their own callback namespace: a car list carries a band + page
+# token and a car carries a listing id, and `mk:` has no room for either once
+# a 32-char watch name is in it. "-" means the unscoped pool.
+CAR_LIST = "cr"
+CAR_ONE = "cc"
+NO_WATCH = "-"
 MARKET_TITLES = {
     "overview": "Overview",
     "price": "Price",
@@ -317,6 +323,29 @@ def _header(page: str, data: dict) -> str:
     )
 
 
+def _band_buttons(bands, watch: str | None) -> list[list[dict]]:
+    """One button per non-empty price band: the tap that opens its cars.
+
+    A band with zero cars gets no button - it would be a tap into an empty
+    screen. Three per row keeps the labels readable on a phone.
+    """
+    base = f"{CAR_LIST}:{watch or NO_WATCH}"
+    picks = [
+        {"text": f"{label} \u00b7 {count}", "callback_data": f"{base}:b{index}"}
+        for index, (label, count) in enumerate(bands)
+        if count
+    ]
+    return [picks[start : start + 3] for start in range(0, len(picks), 3)]
+
+
+def _with_bands(rows: list[list[dict]], bands, watch: str | None) -> list[list[dict]]:
+    """Band buttons go above "Switch search" so leaving stays the last row."""
+    band_rows = _band_buttons(bands, watch)
+    if rows and rows[-1] and rows[-1][0].get("callback_data") == "mk:home":
+        return rows[:-1] + band_rows + [rows[-1]]
+    return rows + band_rows
+
+
 def market_overview(data: dict) -> tuple[str, dict]:
     cohort, summary, health = data["cohort"], data["summary"], data["health"]
     bands = data["bands"]
@@ -335,7 +364,9 @@ def market_overview(data: dict) -> tuple[str, dict]:
         f"flags {health['flagged']} \u00b7 tracked {cohort.tracked}",
     ]
     text = _header("overview", data) + "\n<pre>" + "\n".join(lines) + "</pre>"
-    return text, _nav("overview", cohort.watch_name)
+    markup = _nav("overview", cohort.watch_name)
+    markup["inline_keyboard"] = _with_bands(markup["inline_keyboard"], bands, cohort.watch_name)
+    return text, markup
 
 
 def market_price(data: dict) -> tuple[str, dict]:
@@ -349,7 +380,11 @@ def market_price(data: dict) -> tuple[str, dict]:
         lines.append(f"miles med {summary['miles_median']:,}")
     lines.append(f"miles known {summary['miles_n']}/{summary['n']}")
     text = _header("price", data) + "\n<pre>" + "\n".join(lines) + "</pre>"
-    return text, _nav("price", data["cohort"].watch_name)
+    markup = _nav("price", data["cohort"].watch_name)
+    markup["inline_keyboard"] = _with_bands(
+        markup["inline_keyboard"], bands, data["cohort"].watch_name
+    )
+    return text, markup
 
 
 def market_years(data: dict) -> tuple[str, dict]:
@@ -448,6 +483,137 @@ def market_value(data: dict) -> tuple[str, dict]:
     markup = _nav("value", data["cohort"].watch_name)
     markup["inline_keyboard"].append(links[:8])
     return text, markup
+
+
+# ---- cars: the same pool, one car at a time -------------------------------
+#
+# The band buttons on Overview and Price land here. A band tap is the only
+# filter: with 40-60 cars per band a pager alone would be unusable, and a
+# second filter dimension would need callback room that does not exist.
+
+
+def _car_cb(watch: str | None, listing_id: str) -> str:
+    """`cc:<watch>:<listing_id>` - 58 bytes at the 32-char name cap."""
+    return f"{CAR_ONE}:{watch or NO_WATCH}:{listing_id}"
+
+
+def _car_nav(cars: dict, watch: str | None, items: list[dict] | None = None) -> dict:
+    """Pager, one button per car on this screen, then a way back."""
+    base = f"{CAR_LIST}:{watch or NO_WATCH}"
+    index, pages, band = cars["index"], cars["pages"], cars["band"]
+    rows: list[list[dict]] = [
+        [
+            {
+                "text": "\u25c0",
+                "callback_data": f"{base}:{market.car_token(band, (index - 1) % pages)}",
+            },
+            {"text": f"{cars['total']} cars", "callback_data": base},
+            {
+                "text": "\u25b6",
+                "callback_data": f"{base}:{market.car_token(band, (index + 1) % pages)}",
+            },
+        ]
+    ]
+    if items:
+        rows.append(
+            [
+                {"text": str(number), "callback_data": _car_cb(watch, car["listing_id"])}
+                for number, car in enumerate(items, start=1)
+            ]
+        )
+    rows.append(
+        [
+            {
+                "text": "\U0001f4ca Overview",
+                "callback_data": f"mk:{watch}:overview" if watch else "mk:overview",
+            }
+        ]
+    )
+    return {"inline_keyboard": rows}
+
+
+def car_list_card(data: dict) -> tuple[str, dict]:
+    """The pool as individual cars: eight per screen, numbered, newest first."""
+    cohort, cars = data["cohort"], data["cars"]
+    watch = cohort.watch_name
+    cap = _k(cohort.max_price) if cohort.max_price else "any price"
+    head = (
+        f"\U0001f4ca Market \u00b7 {_scope_label(cohort)} \u00b7 \u2264{cap}\n"
+        f"Cars \u00b7 {cars['label']} \u00b7 {cars['total']} in budget"
+    )
+    if cars["pages"] > 1:
+        head += f" \u00b7 page {cars['index'] + 1}/{cars['pages']}"
+    if not cars["items"]:
+        return (
+            head + "\nNo car sits in this band right now - pick another band.",
+            _car_nav(cars, watch),
+        )
+    lines: list[str] = []
+    for number, car in enumerate(cars["items"], start=1):
+        raw = car["title"] or ""
+        title = raw[:34] if len(raw) <= 34 else raw[:33] + "\u2026"
+        lines.append(f"{number}. {html.escape(title)}")
+        bits = [_k(car["price"])]
+        if car["miles"]:
+            bits.append(f"{car['miles'] // 1000}k mi")
+        if car["year"]:
+            bits.append(str(car["year"]))
+        lines.append("   " + " \u00b7 ".join(bits))
+    text = head + "\n<pre>" + "\n".join(lines) + "</pre>"
+    return text, _car_nav(cars, watch, cars["items"])
+
+
+def _car_specs(detail: dict) -> list[tuple[str, str]]:
+    """Label/value lines for one car; anything never captured reads 'unknown'."""
+    specs = [
+        ("price", f"${detail['price']:,}" if detail.get("price") else "unknown"),
+        ("miles", f"{detail['miles']:,} mi" if detail.get("miles") else "unknown"),
+        ("year", str(detail["year"]) if detail.get("year") else "unknown"),
+        (
+            "listed",
+            f"{detail['days']}d ago" if detail.get("days") is not None else "unknown",
+        ),
+        ("seller", detail.get("seller_type") or "unknown"),
+        ("title", detail.get("title_status") or "unknown"),
+    ]
+    specs += list(detail.get("facts") or [])
+    where = (detail.get("location") or "").strip()
+    if len(where) >= 3:  # Craigslist returns "n" for a truncated region
+        specs.append(("where", where[:22]))
+    return specs
+
+
+def car_card(detail: dict, watch: str | None = None) -> tuple[str, dict]:
+    """One car in full: what the watcher stored, the triage verbs, and Back."""
+    title = html.escape((detail.get("title") or "Untitled listing")[:200])
+    price = detail.get("price")
+    head = f"\U0001f697 {title}" + (f" \u2014 ${price:,}" if price else "")
+    prev = detail.get("prev_price")
+    if prev and price and prev > price:
+        head += f" \U0001f4c9 -${prev - price:,}"
+    lines = [f"{label:<7}{html.escape(value)}" for label, value in _car_specs(detail)]
+    text = head + "\n<pre>" + "\n".join(lines) + "</pre>"
+    token = market.car_token(detail.get("band"), detail.get("page") or 0)
+    back = f"{CAR_LIST}:{watch or NO_WATCH}:{token}"
+    return text, {
+        "inline_keyboard": [
+            [
+                {
+                    "text": "\U0001f517 Open",
+                    "url": detail.get("url") or "https://craigslist.org",
+                },
+                {
+                    "text": "\u2b50 Shortlist",
+                    "callback_data": f"tg:{detail['listing_id']}:shortlist",
+                },
+                {
+                    "text": "\U0001f648 Hide",
+                    "callback_data": f"tg:{detail['listing_id']}:hide",
+                },
+            ],
+            [{"text": "\u25c0 Back to cars", "callback_data": back}],
+        ]
+    }
 
 
 MARKET_RENDERERS = {

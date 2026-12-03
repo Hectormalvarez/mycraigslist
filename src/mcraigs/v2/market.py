@@ -9,12 +9,13 @@ code serve a furniture or bike watch later.
 
 from __future__ import annotations
 
+import json
 import re
 import statistics
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from mcraigs.v2 import urlseed
+from mcraigs.v2 import store, urlseed
 
 ACTIVE_HOURS = 48  # a row not seen by any poll in this window is stale
 PRICE_FLOOR = 500  # below this: bait, parts, or a typo - never part of a market
@@ -275,6 +276,143 @@ def price_bands(rows: list[dict], width: int = 2000, ceiling: int | None = None)
     return bands
 
 
+# ---- cars: the pool as individual listings, not as a distribution ----------
+#
+# Every page above answers "how many". These answer "which ones", which is the
+# only way from a bar in a chart to a car. Band edges are the same integers
+# `price_bands` sums over, so a tapped band can never show a car its own count
+# did not include.
+
+CARS_PER_PAGE = 8  # one screen of numbers on a phone
+
+
+def band_label(index: int, width: int = 2000) -> str:
+    low, high = index * width, (index + 1) * width
+    return f"\u2264{high // 1000}k" if low == 0 else f"{low // 1000}-{high // 1000}k"
+
+
+def band_of(price: int | None, width: int = 2000) -> int | None:
+    """The band a price lands in - how a car page finds its way back."""
+    if not price or price <= 0:
+        return None
+    return max(0, -(-price // width) - 1)
+
+
+def in_band(price: int | None, index: int, width: int = 2000) -> bool:
+    return price is not None and index * width < price <= (index + 1) * width
+
+
+def _cars_in_band(rows: list[dict], band: int | None) -> list[dict]:
+    """Members of one band, newest first.
+
+    Newest first is deliberate: ordering by discount would put the most
+    suspicious car in the first slot of every screen (bait discounts deepest),
+    and an ordering the owner cannot trust poisons the whole page.
+    """
+    selected = [row for row in rows if band is None or in_band(row["price"], band)]
+    selected.sort(
+        key=lambda row: (
+            row.get("posted_at") or row.get("last_seen") or "",
+            row.get("listing_id") or "",
+        ),
+        reverse=True,
+    )
+    return selected
+
+
+def cars_page(
+    rows: list[dict], band: int | None = None, index: int = 0, per_page: int = CARS_PER_PAGE
+) -> dict:
+    """One page of cars: the items, where they sit in the list, how long it is."""
+    selected = _cars_in_band(rows, band)
+    pages = max(1, -(-len(selected) // per_page))
+    index = max(0, min(index, pages - 1))
+    start = index * per_page
+    return {
+        "items": selected[start : start + per_page],
+        "index": index,
+        "pages": pages,
+        "total": len(selected),
+        "band": band,
+        "label": band_label(band) if band is not None else "all prices",
+    }
+
+
+def parse_car_token(token: str | None) -> tuple[int | None, int]:
+    """'b2p1' -> (band 2, page 1); 'p3' -> (None, 3); junk -> (None, 0).
+
+    Band and page ride together in one callback token because Telegram caps
+    callback data at 64 bytes and the watch name already takes 32 of them.
+    """
+    match = re.fullmatch(r"(?:b(\d+))?(?:p(\d+))?", token or "")
+    if not match:
+        return None, 0
+    band = int(match.group(1)) if match.group(1) else None
+    return band, int(match.group(2) or 0)
+
+
+def car_token(band: int | None, index: int) -> str:
+    return f"b{band}p{index}" if band is not None else f"p{index}"
+
+
+# Attributes worth one line on a car page; the rest stays in `attrs` for SQL.
+CAR_ATTR_FIELDS = (
+    ("auto_bodytype", "body"),
+    ("auto_transmission", "trans"),
+    ("auto_drivetrain", "drive"),
+    ("auto_fuel_type", "fuel"),
+    ("auto_cylinders", "cyl"),
+)
+
+
+def _attr_facts(attrs_json: str | None) -> list[tuple[str, str]]:
+    """(label, value) pairs from the stored attrs JSON; never raises on junk."""
+    if not attrs_json:
+        return []
+    try:
+        attrs = json.loads(attrs_json)
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(attrs, dict):
+        return []
+    return [
+        (label, str(attrs[key])[:18])
+        for key, label in CAR_ATTR_FIELDS
+        if attrs.get(key)
+    ]
+
+
+def car_detail(
+    conn, listing_id: str, now: datetime | None = None, watch: str | None = None
+) -> dict | None:
+    """Everything one car page shows, including the way back to its band.
+
+    `page` is the position of this car inside its own band list, so Back
+    returns to the screen it was tapped on - derived from the data rather than
+    carried through a callback that has no room left for it.
+    """
+    listing = store.get_listing(conn, listing_id)
+    if listing is None:
+        return None
+    now = now or datetime.now(timezone.utc)
+    hours = hours_since(listing.get("posted_at") or listing.get("first_seen"), now)
+    detail = dict(listing)
+    detail["days"] = max(0, int(hours // 24)) if hours is not None else None
+    detail["prev_price"] = store.prev_price(conn, listing_id)
+    detail["facts"] = _attr_facts(listing.get("attrs"))
+    band = band_of(listing.get("price"))
+    detail["band"] = band
+    detail["page"] = 0
+    if band is not None:
+        for position, sibling in enumerate(
+            _cars_in_band(load_cohort(conn, now=now, watch=watch).rows, band)
+        ):
+            if sibling["listing_id"] == listing_id:
+                detail["page"] = position // CARS_PER_PAGE
+                break
+    return detail
+
+
 def year_profile(rows: list[dict], min_n: int = 3) -> dict:
     """Median price per model year; thin years are folded, never smoothed away."""
     groups: dict[int, list[int]] = {}
@@ -463,19 +601,27 @@ def watch_stats(conn, name: str, now: datetime | None = None) -> dict:
 
 
 def page_data(
-    conn, page: str = "overview", now: datetime | None = None, watch: str | None = None
+    conn,
+    page: str = "overview",
+    now: datetime | None = None,
+    watch: str | None = None,
+    band: int | None = None,
+    index: int = 0,
 ) -> dict:
     """Everything one dashboard page needs, computed in a single pass.
 
     The UI layer stays thin: it asks for a page and renders what comes back,
     so a new page is a renderer here plus one entry in cards.MARKET_RENDERERS.
-    `watch` scopes the whole page to one search's pool and budget.
+    `watch` scopes the whole page to one search's pool and budget; `band` +
+    `index` narrow the cars page to one price band and one screen of it.
     """
     cohort = load_cohort(conn, now=now, watch=watch)
     rows = cohort.rows
     payload: dict = {"cohort": cohort}
 
-    if page == "years":
+    if page == "car":
+        payload["cars"] = cars_page(rows, band=band, index=index)
+    elif page == "years":
         payload["years"] = year_profile(rows)
     elif page == "makes":
         payload["makes"] = make_profile(rows)
