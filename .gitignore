@@ -2,7 +2,12 @@ __pycache__/
 *.pyc
 .venv/
 .pytest_cache/
+.ruff_cache/
+.mypy_cache/
+build/
+dist/
+*.egg-info/
 settings.toml
 data/
-*.egg-info/
 watcher.log
+.DS_Store
