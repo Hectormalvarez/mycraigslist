@@ -232,7 +232,7 @@ def usage_card() -> str:
         "I understand:\n"
         "\u2022 a pasted Craigslist search URL - creates a watch\n"
         "\u2022 /watches - dashboard with pause/edit/drop\n"
-        "\u2022 /market - what the pool looks like right now\n"
+        "\u2022 /market - one search's pool: prices, makes, deals\n"
         "\u2022 /shortlist - your saved cars"
     )
 

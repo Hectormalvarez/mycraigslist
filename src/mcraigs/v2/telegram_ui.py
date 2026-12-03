@@ -70,8 +70,8 @@ class Bridge:
     async def _post_init(self, app: Application) -> None:
         await app.bot.set_my_commands(
             [
-                BotCommand("watches", "dashboard: pause, edit, drop"),
-                BotCommand("market", "the pool right now: prices, makes, deals"),
+                BotCommand("watches", "your searches: budgets, counts, market"),
+                BotCommand("market", "one search's pool: prices, makes, deals"),
                 BotCommand("shortlist", "your saved cars"),
             ]
         )
