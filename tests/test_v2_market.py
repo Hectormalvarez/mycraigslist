@@ -1,0 +1,261 @@
+"""US-008: the market dashboard - cohort math, segments, and rendering."""
+
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from mcraigs.v2 import cards, market, store
+
+NOW = datetime(2026, 12, 3, 12, 0, tzinfo=timezone.utc)
+
+
+def ts(hours_ago: float = 1) -> str:
+    return (NOW - timedelta(hours=hours_ago)).isoformat(timespec="seconds")
+
+
+def add(
+    conn,
+    listing_id,
+    title,
+    price,
+    *,
+    miles=None,
+    year=None,
+    posted_at=None,
+    last_seen=None,
+    removed_at=None,
+    title_status=None,
+    category="cta",
+):
+    conn.execute(
+        "INSERT OR REPLACE INTO listings (listing_id, first_seen, last_seen,"
+        " removed_at, title, price, miles, location, url, year, posted_at,"
+        " title_status, category, status, raw_json)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (
+            listing_id,
+            last_seen or ts(2),
+            last_seen or ts(2),
+            removed_at,
+            title,
+            price,
+            miles,
+            "austin",
+            f"https://x.test/{listing_id}",
+            year,
+            posted_at,
+            title_status,
+            category,
+            "new",
+            "{}",
+        ),
+    )
+    conn.commit()
+
+
+@pytest.fixture()
+def conn(tmp_path):
+    return store.connect(tmp_path / "cars.db")
+
+
+def fleet(conn):
+    """A small, predictable market: five Civics across years, plus noise."""
+    add(conn, "c1", "2012 Honda Civic LX", 6000, miles=120000, year=2012)
+    add(conn, "c2", "2013 Honda Civic EX", 7000, miles=110000, year=2013)
+    add(conn, "c3", "2012 Honda Civic DX", 9500, miles=100000, year=2012)
+    add(conn, "c4", "2011 Honda Civic LX", 6500, miles=130000, year=2011)
+    add(conn, "c5", "2014 Honda Civic LX", 7200, miles=99000, year=2014)
+    add(conn, "c6", "2012 Honda Civic Si", 8000, miles=105000, year=2012)
+    add(conn, "f1", "2015 Ford F-150 XLT", 11000, miles=120000, year=2015)
+    add(conn, "stale", "2010 Honda Civic", 3000, miles=150000, year=2010, last_seen=ts(100))
+    add(conn, "gone", "2012 Honda Civic LX", 6000, miles=120000, year=2012,
+        removed_at=ts(5))
+    add(conn, "bait", "2012 Honda Civic LX", 200, miles=120000, year=2012)
+    add(conn, "rich", "2024 Lexus ES 350", 49500, year=2024, miles=None)
+    add(conn, "dup", "2012 Honda Civic LX", 6000, miles=120000, year=2012,
+        last_seen=ts(1))
+
+
+# ---- cohort --------------------------------------------------------------
+
+
+def test_cohort_counts_every_dropout(conn):
+    fleet(conn)
+    cohort = market.load_cohort(conn, max_price=12000, now=NOW)
+    assert cohort.tracked == 12
+    assert cohort.active == 10  # 'stale' aged out, 'gone' was removed
+    assert cohort.in_budget == 8  # 'rich' over cap, 'bait' under the floor
+    assert cohort.unique == 7  # 'dup' is the same car+price as c1
+    assert cohort.duplicates == 1
+    assert cohort.stubs == 2
+
+
+def test_dedupe_keeps_the_most_recently_seen_row(conn):
+    fleet(conn)
+    cohort = market.load_cohort(conn, max_price=12000, now=NOW)
+    civic = [row for row in cohort.rows if row["listing_id"] in ("c1", "dup")]
+    assert len(civic) == 1 and civic[0]["listing_id"] == "dup"
+
+
+def test_caps_come_from_active_watches_when_not_passed(conn):
+    from mcraigs.v2 import watches
+
+    watches.upsert_watch(conn, "cars", "https://x.test/cta?cat=cta", 12000, 140000)
+    fleet(conn)
+    assert market.load_cohort(conn, now=NOW).max_price == 12000
+
+
+def test_mileage_ceiling_excludes_only_when_known(conn):
+    add(conn, "over", "2012 Honda Civic", 6000, miles=200000, year=2012)
+    add(conn, "unknown", "2012 Honda Civic", 6000, miles=None, year=2012)
+    cohort = market.load_cohort(conn, max_price=12000, max_miles=140000, now=NOW)
+    ids = {row["listing_id"] for row in cohort.rows}
+    assert ids == {"unknown"}
+
+
+# ---- primitives ----------------------------------------------------------
+
+
+def test_parse_ts_accepts_every_form_craigslist_emits():
+    assert market.parse_ts("2026-12-02T18:23:56-0600").hour == 18
+    assert market.parse_ts("2026-12-02T18:23:56-06:00").tzinfo is not None
+    assert market.parse_ts("2026-12-02T18:23:56Z").tzinfo is not None
+    assert market.parse_ts("2026-12-02T18:23:56+00:00") is not None
+    assert market.parse_ts("") is None
+    assert market.parse_ts("yesterday") is None
+
+
+@pytest.mark.parametrize(
+    "title, expected",
+    [
+        ("2012 Honda Civic LX", ("HONDA", "CIVIC")),
+        ("2018 Chevy Silverado 1500", ("CHEVROLET", "SILVERADO")),
+        ("2015 VW Golf Alltrack", ("VOLKSWAGEN", "GOLF")),
+        ("03 Audi Allroad", ("AUDI", "ALLROAD")),
+        ("1 owner infiniti g35", ("INFINITI", "G35")),
+        ("For sale This Classic Car Chevrolet impala", ("CHEVROLET", "IMPALA")),
+        ("2016 Mercedes-Benz C300", ("MERCEDES-BENZ", "C300")),
+    ],
+)
+def test_parse_identity_merges_aliases(title, expected):
+    assert market.parse_identity(title) == expected
+
+
+def test_parse_identity_gives_up_rather_than_guessing():
+    assert market.parse_identity("for sale") == ("", "")
+    assert market.parse_identity("") == ("", "")
+
+
+# ---- profiles ------------------------------------------------------------
+
+
+def test_price_summary_is_robust_and_reports_mileage_coverage(conn):
+    fleet(conn)
+    summary = market.price_summary(market.load_cohort(conn, max_price=12000, now=NOW).rows)
+    assert summary["n"] == 7
+    assert summary["p25"] < summary["median"] < summary["p75"]
+    assert summary["miles_n"] == summary["n"]  # this fixture has mileages
+
+
+def test_year_profile_folds_thin_years_instead_of_dropping_them(conn):
+    fleet(conn)
+    profile = market.year_profile(market.load_cohort(conn, max_price=12000, now=NOW).rows)
+    assert profile["years"] and all(item["n"] >= 3 for item in profile["years"])
+    assert profile["folded"] > 0  # the lone 2015 Ford lives here, not silently gone
+
+
+def test_make_profile_merges_chevy_into_chevrolet(conn):
+    add(conn, "x1", "2012 Chevy Silverado", 9000, year=2012, miles=100000)
+    add(conn, "x2", "2012 Chevrolet Silverado", 9200, year=2012, miles=101000)
+    rows = market.load_cohort(conn, max_price=12000, now=NOW).rows
+    items = market.make_profile(rows)
+    assert [item["make"] for item in items["items"]].count("CHEVROLET") == 1
+    chevy = next(item for item in items["items"] if item["make"] == "CHEVROLET")
+    assert chevy["n"] == 2
+
+
+def test_age_profile_uses_posted_date_then_first_seen(conn):
+    add(conn, "a1", "2012 Honda Civic", 6000, year=2012, posted_at=ts(24 * 3))
+    add(conn, "a2", "2012 Honda Civic EX", 6200, year=2012)  # falls back to first_seen
+    age = market.age_profile(market.load_cohort(conn, max_price=12000, now=NOW).rows, NOW)
+    assert age["n"] == 2 and age["coverage"] == 2
+    assert age["posted"] == 1
+    assert dict(age["buckets"])["0-7d"] == 2
+
+
+# ---- standouts -----------------------------------------------------------
+
+
+def test_standouts_flags_the_car_far_under_its_comps(conn):
+    fleet(conn)
+    picks = market.standouts(market.load_cohort(conn, max_price=12000, now=NOW).rows)
+    top = picks[0]
+    assert top["residual"] <= -0.10
+    assert top["comp_n"] >= 5
+    assert top["basis"].startswith("HONDA CIVIC")
+
+
+def test_standouts_suppresses_rows_without_enough_comps(conn):
+    add(conn, "solo", "2012 Honda Civic", 4000, year=2012, miles=120000)
+    picks = market.standouts(market.load_cohort(conn, max_price=12000, now=NOW).rows)
+    assert picks == []  # one car is not a market
+
+
+def test_standouts_never_promotes_a_salvage_title(conn):
+    fleet(conn)
+    add(conn, "salv", "2012 Honda Civic salvaged", 3000, year=2012, miles=120000)
+    picks = market.standouts(market.load_cohort(conn, max_price=12000, now=NOW).rows)
+    assert all("salv" not in pick["listing_id"] for pick in picks)
+
+
+def test_standouts_treats_a_suspiciously_cheap_car_as_bait(conn):
+    fleet(conn)
+    # $2,000 against a ~$7,000 Civic pool is a down-payment teaser, not a deal
+    add(conn, "bait2", "2012 Honda Civic LX clean", 2000, year=2012, miles=120000)
+    picks = market.standouts(market.load_cohort(conn, max_price=12000, now=NOW).rows)
+    assert all(pick["listing_id"] != "bait2" for pick in picks)
+
+
+def test_standouts_needs_a_known_mileage(conn):
+    fleet(conn)
+    add(conn, "nomiles", "2012 Honda Civic LX", 4000, year=2012, miles=None)
+    picks = market.standouts(market.load_cohort(conn, max_price=12000, now=NOW).rows)
+    assert all(pick["listing_id"] != "nomiles" for pick in picks)
+
+
+# ---- rendering -----------------------------------------------------------
+
+
+def test_every_page_renders_under_the_telegram_limit(conn):
+    fleet(conn)
+    for page in cards.MARKET_PAGES:
+        data = market.page_data(conn, page, now=NOW)
+        text, markup = cards.market_card(page, data)
+        assert len(text) < 3900, f"{page} is too long for one message"
+        assert "Market" in text or "Not enough" in text
+        assert markup["inline_keyboard"][0][1]["callback_data"] == "mk:overview"
+
+
+def test_value_page_escapes_html_in_titles(conn):
+    add(conn, "cheap", "2012 Honda Civic LX & <b>deal</b>", 6500, year=2013, miles=115000)
+    for index in range(6):
+        add(conn, f"p{index}", f"2013 Honda Civic EX {index}", 9000, year=2013,
+            miles=115000)
+    text, markup = cards.market_card("value", market.page_data(conn, "value", now=NOW))
+    assert "&amp;" in text  # escaped, so Telegram's HTML parser stays happy
+    assert "<b>" not in text
+    assert len(markup["inline_keyboard"]) == 2  # nav row + link row
+
+
+def test_empty_pool_gets_a_sentence_not_a_crash(tmp_path):
+    empty = store.connect(tmp_path / "empty.db")
+    text, markup = cards.market_card("overview", market.page_data(empty, "overview", now=NOW))
+    assert "Not enough data yet" in text
+    assert markup["inline_keyboard"]
+
+
+def test_unknown_page_falls_back_to_overview(conn):
+    fleet(conn)
+    text, _ = cards.market_card("nonsense", market.page_data(conn, "overview", now=NOW))
+    assert "Overview" in text
+

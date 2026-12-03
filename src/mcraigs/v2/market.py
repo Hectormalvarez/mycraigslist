@@ -1,0 +1,422 @@
+"""v2 market: turn the listing pool into cohorts, distributions and outliers.
+
+Pure functions over a sqlite3 connection - no PTB, no network - so every view
+can be tested against a seeded database. Nothing here is car-specific except
+`parse_identity`, which reads make/model out of a title; every aggregate is
+about price, supply, age and attribute-per-dollar, which is what lets the same
+code serve a furniture or bike watch later.
+"""
+
+from __future__ import annotations
+
+import re
+import statistics
+from dataclasses import dataclass
+from datetime import datetime, timezone
+
+ACTIVE_HOURS = 48  # a row not seen by any poll in this window is stale
+PRICE_FLOOR = 500  # below this: bait, parts, or a typo - never part of a market
+DUP_TITLE_CHARS = 32  # dedupe key = first N chars of a normalized title + price
+MIN_VALUE_PRICE = 1500  # a "value" under this is usually parts or a down payment
+TOO_GOOD = -0.35  # beyond this it is bait, a wreck, or a financing teaser
+# Strong signals that a cheap price is explained, not lucky.
+SHORTLIST_GUARD = (
+    "salvage", "rebuilt", "flood", "lien",
+    "parts only", "for parts", "parting out", "mechanic special",
+    "dead", "blown", "not running", "doesn't run", "does not run",
+    "no start", "won't start", "needs engine", "no engine", "needs work",
+    "project car", "fixer", "as-is", "as is",
+)
+
+_TS_OFFSET_RE = re.compile(r"[+-]\d{4}$")
+_YEAR_PREFIX_RE = re.compile(r"^\s*((?:19|20)\d{2}|\d{2})\s+")
+_TOKEN_RE = re.compile(r"[A-Za-z][A-Za-z0-9-]*")
+
+# Titles often open with sales chatter instead of a brand: "1 owner infiniti g35",
+# "For sale This Classic Car Chevrolet impala". Skipping a few lead words is the
+# difference between a real make and a bucket called OWNER or FOR.
+LEAD_STOPWORDS = {
+    "for", "sale", "this", "one", "two", "owner", "owners", "nice", "great",
+    "clean", "classic", "car", "cars", "truck", "trucks", "suv", "van", "runs",
+    "running", "low", "miles", "must", "see", "good", "excellent", "used",
+}
+
+# Craigslist titles spell brands several ways; one bucket per real brand.
+MAKE_ALIASES = {
+    "CHEVY": "CHEVROLET",
+    "VW": "VOLKSWAGEN",
+    "MERCEDES": "MERCEDES-BENZ",
+    "ALFA": "ALFA ROMEO",
+    "LAND": "LAND ROVER",
+    "TOYOTA": "TOYOTA",
+    "DODGE": "DODGE",
+}
+
+
+@dataclass(frozen=True)
+class Cohort:
+    """The filtered pool every view is computed over, with its own accounting.
+
+    Counts travel with the rows so a page can always say what it excluded -
+    the number that is missing is the number that misleads.
+    """
+
+    rows: list[dict]
+    tracked: int
+    active: int
+    in_budget: int
+    unique: int
+    stubs: int
+    duplicates: int
+    max_price: int | None
+    max_miles: int | None
+
+
+def parse_ts(value: str | None) -> datetime | None:
+    """Parse Craigslist timestamps, including the `-0600` form SQLite rejects."""
+    if not value:
+        return None
+    text = value.strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    if _TS_OFFSET_RE.search(text):  # -0600 -> -06:00
+        text = text[:-2] + ":" + text[-2:]
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def hours_since(value: str | None, now: datetime) -> float | None:
+    parsed = parse_ts(value)
+    return None if parsed is None else (now - parsed).total_seconds() / 3600
+
+
+def parse_identity(title: str) -> tuple[str, str]:
+    """(make, model) from a free-text title, with the aliases merged.
+
+    Titles are all the list page gives us; the detail capture adds a canonical
+    `makemodel` attribute, but this keeps the market view independent of
+    whether a row has been enriched yet.
+    """
+    text = _YEAR_PREFIX_RE.sub("", (title or "").strip())
+    tokens = _TOKEN_RE.findall(text)
+    index = 0
+    while index < len(tokens) and tokens[index].lower() in LEAD_STOPWORDS:
+        index += 1  # skip "for sale", "1 owner", "clean" ...
+    if index >= len(tokens):
+        return "", ""
+    make = MAKE_ALIASES.get(tokens[index].upper(), tokens[index].upper())
+    model = tokens[index + 1].upper() if len(tokens) > index + 1 else ""
+    if make == "MERCEDES-BENZ" and model == "BENZ":
+        model = tokens[2].upper() if len(tokens) > 2 else ""
+    elif make in ("ALFA ROMEO", "LAND ROVER") and model in ("ROMEO", "ROVER"):
+        model = tokens[2].upper() if len(tokens) > 2 else ""
+    return make, model
+
+
+def active_caps(conn) -> tuple[int | None, int | None]:
+    """Union of the paused=0 watches' limits: in budget means 'fits some watch'."""
+    rows = conn.execute(
+        "SELECT max_price, max_miles FROM watches WHERE paused = 0"
+    ).fetchall()
+    prices = [row[0] for row in rows if row[0] is not None]
+    miles = [row[1] for row in rows if row[1] is not None]
+    return (max(prices) if prices else None, max(miles) if miles else None)
+
+
+def load_cohort(
+    conn,
+    max_price: int | None = None,
+    max_miles: int | None = None,
+    now: datetime | None = None,
+    active_hours: int = ACTIVE_HOURS,
+) -> Cohort:
+    """Tracked -> active -> in budget -> deduped, counting every drop-out."""
+    now = now or datetime.now(timezone.utc)
+    if max_price is None and max_miles is None:
+        max_price, max_miles = active_caps(conn)
+
+    rows = [
+        dict(row)
+        for row in conn.execute(
+            "SELECT listing_id, title, price, miles, year, posted_at, first_seen,"
+            " last_seen, url, seller_type, title_status, category, removed_at"
+            " FROM listings"
+        )
+    ]
+    tracked = len(rows)
+
+    active_rows = [
+        row
+        for row in rows
+        if row["removed_at"] is None
+        and (hours_since(row["last_seen"], now) or 0) <= active_hours
+    ]
+
+    def in_budget(row: dict) -> bool:
+        price = row["price"]
+        if price is None or price < PRICE_FLOOR:
+            return False
+        if max_price is not None and price > max_price:
+            return False
+        if max_miles is not None and row["miles"] is not None and row["miles"] > max_miles:
+            return False
+        return True
+
+    budget_rows = [row for row in active_rows if in_budget(row)]
+
+    seen: dict[tuple, dict] = {}
+    for row in sorted(budget_rows, key=lambda r: r["last_seen"] or ""):
+        norm = re.sub(r"[^a-z0-9]", "", (row["title"] or "").lower())[:DUP_TITLE_CHARS]
+        seen[(norm, row["price"])] = row  # later last_seen wins
+    unique_rows = list(seen.values())
+
+    return Cohort(
+        rows=unique_rows,
+        tracked=tracked,
+        active=len(active_rows),
+        in_budget=len(budget_rows),
+        unique=len(unique_rows),
+        stubs=len(active_rows) - len(budget_rows),
+        duplicates=len(budget_rows) - len(unique_rows),
+        max_price=max_price,
+        max_miles=max_miles,
+    )
+
+
+def _pct(sorted_values: list[int], q: float) -> int | None:
+    if not sorted_values:
+        return None
+    index = min(len(sorted_values) - 1, max(0, round(q * (len(sorted_values) - 1))))
+    return sorted_values[index]
+
+
+def price_summary(rows: list[dict]) -> dict:
+    prices = sorted(row["price"] for row in rows if row["price"])
+    miles = sorted(row["miles"] for row in rows if row["miles"])
+    return {
+        "n": len(prices),
+        "p25": _pct(prices, 0.25),
+        "median": int(statistics.median(prices)) if prices else None,
+        "p75": _pct(prices, 0.75),
+        "miles_n": len(miles),
+        "miles_median": int(statistics.median(miles)) if miles else None,
+    }
+
+
+def price_bands(rows: list[dict], width: int = 2000, ceiling: int | None = None):
+    """(label, count) for fixed-width price bands, top band open-ended."""
+    prices = [row["price"] for row in rows if row["price"]]
+    top = ceiling or (max(prices) if prices else width)
+    bands: list[tuple[str, int]] = []
+    start = 0
+    while start < top:
+        end = start + width
+        count = sum(1 for price in prices if start < price <= end)
+        label = f"<{end // 1000}k" if start == 0 else f"{start // 1000}-{end // 1000}k"
+        bands.append((label, count))
+        start = end
+    return bands
+
+
+def year_profile(rows: list[dict], min_n: int = 3) -> dict:
+    """Median price per model year; thin years are folded, never smoothed away."""
+    groups: dict[int, list[int]] = {}
+    for row in rows:
+        if row["year"] and row["price"]:
+            groups.setdefault(int(row["year"]), []).append(row["price"])
+    solid = [
+        {
+            "year": year,
+            "n": len(prices),
+            "median": int(statistics.median(prices)),
+            "p25": _pct(sorted(prices), 0.25),
+            "p75": _pct(sorted(prices), 0.75),
+        }
+        for year, prices in sorted(groups.items())
+        if len(prices) >= min_n
+    ]
+    folded = sum(len(prices) for y, prices in groups.items() if len(prices) < min_n)
+    return {
+        "years": solid,
+        "folded": folded,
+        "folded_years": sum(1 for prices in groups.values() if len(prices) < min_n),
+    }
+
+
+def make_profile(rows: list[dict], top: int = 10) -> dict:
+    """Supply and price per make - the 'who is cheap this week' view."""
+    groups: dict[str, dict] = {}
+    for row in rows:
+        make, model = parse_identity(row["title"])
+        if not make:
+            continue
+        group = groups.setdefault(make, {"n": 0, "prices": [], "miles": [], "per_k": [], "models": {}})
+        group["n"] += 1
+        if row["price"]:
+            group["prices"].append(row["price"])
+            if row["miles"]:
+                group["per_k"].append(row["price"] / row["miles"] * 1000)
+        if row["miles"]:
+            group["miles"].append(row["miles"])
+        if model:
+            group["models"][model] = group["models"].get(model, 0) + 1
+
+    items = [
+        {
+            "make": make,
+            "n": group["n"],
+            "median": int(statistics.median(group["prices"])) if group["prices"] else None,
+            "miles_n": len(group["miles"]),
+            "miles_median": int(statistics.median(group["miles"])) if group["miles"] else None,
+            "per_k": int(statistics.median(group["per_k"])) if group["per_k"] else None,
+            "top_models": sorted(
+                group["models"].items(), key=lambda kv: (-kv[1], kv[0])
+            )[:3],
+        }
+        for make, group in groups.items()
+    ]
+    items.sort(key=lambda item: (-item["n"], item["make"]))
+    return {"items": items[:top], "makes": len(items), "rows": len(rows)}
+
+
+def age_profile(rows: list[dict], now: datetime | None = None) -> dict:
+    """How long cars sit: posted date first, first_seen as the honest fallback."""
+    now = now or datetime.now(timezone.utc)
+    buckets = [(0, 7, "0-7d"), (8, 14, "8-14d"), (15, 21, "15-21d"),
+               (22, 30, "22-30d"), (31, 10**6, "31d+")]
+    counts = {label: 0 for _, _, label in buckets}
+    ages: list[int] = []
+    for row in rows:
+        hours = hours_since(row["posted_at"] or row["first_seen"], now)
+        if hours is None:
+            continue
+        days = max(0, int(hours // 24))
+        ages.append(days)
+        for low, high, label in buckets:
+            if low <= days <= high:
+                counts[label] += 1
+                break
+    ages.sort()
+    return {
+        "n": len(rows),
+        "coverage": len(ages),
+        "posted": sum(1 for row in rows if row["posted_at"]),
+        "median_days": int(statistics.median(ages)) if ages else None,
+        "p90_days": _pct(ages, 0.9),
+        "older_than_21": sum(1 for days in ages if days > 21),
+        "buckets": [(label, counts[label]) for _, _, label in buckets],
+    }
+
+
+def _guarded(row: dict) -> bool:
+    """True when a car is eligible to be called a value - not a wreck or parts."""
+    text = f"{row.get('title') or ''} {row.get('title_status') or ''}".lower()
+    return not any(flag in text for flag in SHORTLIST_GUARD)
+
+
+def cheap_flags(rows: list[dict]) -> int:
+    """Rows priced like bait/parts - counted so the dashboard can show them."""
+    return sum(1 for row in rows if row["price"] and row["price"] < MIN_VALUE_PRICE)
+
+
+def standouts(rows: list[dict], limit: int = 10, min_comps: int = 5) -> list[dict]:
+    """Cars priced meaningfully below comparable ones - or nothing at all.
+
+    Comparator ladder: same make/model, year ±2, mileage ±40k (needs >=5 comps);
+    else same make, year ±2 (needs >=8). Three guards keep this honest:
+    the pick needs a known mileage, it must clear MIN_VALUE_PRICE, and a residual
+    below TOO_GOOD is treated as explained (wreck, salvage, bait) rather than
+    lucky. Selling a $650 van as an 87%-off unicorn is how a deal finder loses
+    its owner's trust on day one.
+    """
+    enriched = []
+    for row in rows:
+        if not row["price"] or not row["year"] or not row["miles"]:
+            continue
+        make, model = parse_identity(row["title"])
+        if make:
+            enriched.append({**row, "make": make, "model": model})
+
+    by_make: dict[str, list[dict]] = {}
+    by_model: dict[tuple[str, str], list[dict]] = {}
+    for row in enriched:
+        by_make.setdefault(row["make"], []).append(row)
+        if row["model"]:
+            by_model.setdefault((row["make"], row["model"]), []).append(row)
+
+    results: list[dict] = []
+    for target in enriched:
+        if target["price"] < MIN_VALUE_PRICE or not _guarded(target):
+            continue
+        comps = [
+            other
+            for other in by_model.get((target["make"], target["model"]), [])
+            if other is not target
+            and abs(other["year"] - target["year"]) <= 2
+            and abs(other["miles"] - target["miles"]) <= 40000
+        ]
+        basis = f"{target['make']} {target['model']} \u00b12y"
+        model_basis = len(comps) >= min_comps
+        if not model_basis:
+            comps = [
+                other
+                for other in by_make.get(target["make"], [])
+                if other is not target and abs(other["year"] - target["year"]) <= 2
+            ]
+            basis = f"{target['make']} \u00b12y"
+        if len(comps) < (min_comps if model_basis else 8):
+            continue
+        prices = sorted(other["price"] for other in comps)
+        median = statistics.median(prices)
+        if median <= 0:
+            continue
+        residual = target["price"] / median - 1
+        if residual > -0.10 or residual < TOO_GOOD:
+            continue
+        results.append(
+            {
+                **target,
+                "comp_n": len(prices),
+                "comp_median": int(median),
+                "residual": residual,
+                "basis": basis,
+            }
+        )
+    results.sort(key=lambda item: item["residual"])
+    return results[:limit]
+
+
+def page_data(conn, page: str = "overview", now: datetime | None = None) -> dict:
+    """Everything one dashboard page needs, computed in a single pass.
+
+    The UI layer stays thin: it asks for a page and renders what comes back,
+    so a new page is a renderer here plus one entry in cards.MARKET_RENDERERS.
+    """
+    cohort = load_cohort(conn, now=now)
+    rows = cohort.rows
+    payload: dict = {"cohort": cohort}
+
+    if page == "years":
+        payload["years"] = year_profile(rows)
+    elif page == "makes":
+        payload["makes"] = make_profile(rows)
+    elif page == "age":
+        payload["age"] = age_profile(rows, now)
+    elif page == "value":
+        payload["value"] = standouts(rows)
+    else:
+        ceiling = cohort.max_price or 12000
+        payload["summary"] = price_summary(rows)
+        payload["bands"] = price_bands(rows, ceiling=ceiling)
+        if page != "price":
+            payload["health"] = {
+                "n": len(rows),
+                "miles": sum(1 for row in rows if row["miles"]),
+                "posted": sum(1 for row in rows if row["posted_at"]),
+                "flagged": cheap_flags(rows),
+            }
+    return payload
+

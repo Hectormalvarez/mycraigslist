@@ -225,5 +225,220 @@ def usage_card() -> str:
         "I understand:\n"
         "\u2022 a pasted Craigslist search URL - creates a watch\n"
         "\u2022 /watches - dashboard with pause/edit/drop\n"
+        "\u2022 /market - what the pool looks like right now\n"
         "\u2022 /shortlist - your saved cars"
     )
+
+
+# ---- /market -------------------------------------------------------------
+#
+# Telegram renders proportional text by default; these pages put every table
+# inside <pre> so columns line up in a monospace block, and keep each line to
+# ~34 characters so it fits a phone without horizontal scrolling.
+
+MARKET_PAGES = ("overview", "price", "years", "makes", "age", "value")
+MARKET_TITLES = {
+    "overview": "Overview",
+    "price": "Price",
+    "years": "Years",
+    "makes": "Makes",
+    "age": "Age",
+    "value": "Value",
+}
+# Keep the make column narrow enough for a phone; the full name stays in the data.
+MAKE_LABELS = {
+    "VOLKSWAGEN": "VW",
+    "CHEVROLET": "CHEVY",
+    "MERCEDES-BENZ": "MERC",
+    "MITSUBISHI": "MITSU",
+    "OLDSMOBILE": "OLDS",
+}
+
+
+def _k(value: int | None) -> str:
+    if value is None:
+        return "-"
+    if value >= 1000:
+        return f"${value / 1000:.1f}k".replace(".0k", "k")
+    return f"${value}"
+
+
+def _bar(count: int, top: int, width: int = 10) -> str:
+    if top <= 0:
+        return "\u2591" * width
+    filled = max(0, min(width, round(width * count / top)))
+    return "\u2588" * filled + "\u2591" * (width - filled)
+
+
+def _nav(page: str) -> dict:
+    index = MARKET_PAGES.index(page)
+    previous = MARKET_PAGES[(index - 1) % len(MARKET_PAGES)]
+    following = MARKET_PAGES[(index + 1) % len(MARKET_PAGES)]
+    return {
+        "inline_keyboard": [
+            [
+                {"text": "\u25c0", "callback_data": f"mk:{previous}"},
+                {
+                    "text": f"{index + 1}/{len(MARKET_PAGES)} \u00b7 {MARKET_TITLES[page]}",
+                    "callback_data": "mk:overview",
+                },
+                {"text": "\u25b6", "callback_data": f"mk:{following}"},
+            ]
+        ]
+    }
+
+
+def _header(page: str, data: dict) -> str:
+    cohort = data["cohort"]
+    cap = _k(cohort.max_price) if cohort.max_price else "any price"
+    return (
+        f"\U0001f4ca Market \u00b7 {MARKET_TITLES[page]} \u00b7 \u2264{cap}\n"
+        f"{cohort.in_budget} in budget \u00b7 {cohort.unique} unique"
+    )
+
+
+def market_overview(data: dict) -> tuple[str, dict]:
+    cohort, summary, health = data["cohort"], data["summary"], data["health"]
+    bands = data["bands"]
+    top = max((count for _, count in bands), default=0)
+    lines = [
+        f"p25 {_k(summary['p25'])}  med {_k(summary['median'])}",
+        f"p75 {_k(summary['p75'])}",
+        "",
+    ]
+    for label, count in bands:
+        lines.append(f"{label:<7}{_bar(count, top)} {count:>3}")
+    lines += [
+        "",
+        f"miles {health['miles']}/{health['n']} \u00b7 date {health['posted']}",
+        f"dups {cohort.duplicates} \u00b7 excluded {cohort.stubs}",
+        f"flags {health['flagged']} \u00b7 tracked {cohort.tracked}",
+    ]
+    text = _header("overview", data) + "\n<pre>" + "\n".join(lines) + "</pre>"
+    return text, _nav("overview")
+
+
+def market_price(data: dict) -> tuple[str, dict]:
+    summary, bands = data["summary"], data["bands"]
+    top = max((count for _, count in bands), default=0)
+    lines = [
+        f"{label:<7}{_bar(count, top)} {count:>3}" for label, count in bands
+    ]
+    lines += ["", f"n {summary['n']} \u00b7 med {_k(summary['median'])}"]
+    if summary["miles_median"]:
+        lines.append(f"miles med {summary['miles_median']:,}")
+    lines.append(f"miles known {summary['miles_n']}/{summary['n']}")
+    text = _header("price", data) + "\n<pre>" + "\n".join(lines) + "</pre>"
+    return text, _nav("price")
+
+
+def market_years(data: dict) -> tuple[str, dict]:
+    profile = data["years"]
+    years = profile["years"][-12:]
+    if not years:
+        return market_empty(data)
+    lines = ["year   n  median", "-" * 16]
+    for item in years:
+        lines.append(f"{item['year']}  {item['n']:>2}  {_k(item['median']):>6}")
+    if profile["folded"]:
+        lines.append(f"+{profile['folded']} thin years")
+    text = _header("years", data) + "\n<pre>" + "\n".join(lines) + "</pre>"
+    return text, _nav("years")
+
+
+def market_empty(data: dict) -> tuple[str, dict]:
+    cohort = data["cohort"]
+    return (
+        "\U0001f4ca Not enough data yet\n"
+        f"{cohort.active} active, {cohort.in_budget} in budget.\n"
+        "Paste a search URL and let a few polls run.",
+        _nav("overview"),
+    )
+
+
+def market_makes(data: dict) -> tuple[str, dict]:
+    profile = data["makes"]
+    items = profile["items"]
+    if not items:
+        return market_empty(data)
+    top = max(item["n"] for item in items)
+    lines = [
+        f"{MAKE_LABELS.get(item['make'], item['make'])[:7]:<7}"
+        f"{_bar(item['n'], top, 7)} {item['n']:>3} {_k(item['median'])}"
+        for item in items
+    ]
+    leader = items[0]
+    if leader["top_models"]:
+        models = ", ".join(f"{name} {n}" for name, n in leader["top_models"])
+        lines += ["", f"{leader['make'][:12]}: {models}"[:34]]
+    text = _header("makes", data) + "\n<pre>" + "\n".join(lines) + "</pre>"
+    return text, _nav("makes")
+
+
+def market_age(data: dict) -> tuple[str, dict]:
+    age = data["age"]
+    top = max((count for _, count in age["buckets"]), default=0)
+    lines = [
+        f"{label:<6}{_bar(count, top)}{count:>4}" for label, count in age["buckets"]
+    ]
+    lines.append("")
+    if age["median_days"] is not None:
+        lines.append(f"median {age['median_days']}d \u00b7 p90 {age['p90_days']}d")
+    else:
+        lines.append("no dates yet")
+    lines.append(f">21 days: {age['older_than_21']}")
+    lines.append(f"dated {age['coverage']}/{age['n']}")
+    if age["posted"] < age["coverage"]:
+        lines.append("first-seen fills gaps")
+    text = _header("age", data) + "\n<pre>" + "\n".join(lines) + "</pre>"
+    return text, _nav("age")
+
+
+def market_value(data: dict) -> tuple[str, dict]:
+    picks = data["value"]
+    if not picks:
+        return (
+            _header("value", data)
+            + "\n<pre>No car is far enough under\nits comparables to call it\na value. Thin comps are\nsuppressed, not guessed.</pre>",
+            _nav("value"),
+        )
+    lines: list[str] = []
+    links: list[dict] = []
+    for index, pick in enumerate(picks, start=1):
+        title = html.escape((pick["title"] or "")[:32])
+        miles = f"{pick['miles'] // 1000}k" if pick["miles"] else "n/a"
+        lines.append(f"{index}. {title}")
+        lines.append(
+            f"   {_k(pick['price'])} \u00b7 {miles} \u00b7 "
+            f"{pick['residual'] * 100:.0f}% of {_k(pick['comp_median'])}"
+        )
+        links.append(
+            {"text": str(index), "url": pick.get("url") or "https://craigslist.org"}
+        )
+    text = _header("value", data) + "\n<pre>" + "\n".join(lines) + "</pre>"
+    markup = _nav("value")
+    markup["inline_keyboard"].append(links[:8])
+    return text, markup
+
+
+MARKET_RENDERERS = {
+    "overview": market_overview,
+    "price": market_price,
+    "years": market_years,
+    "makes": market_makes,
+    "age": market_age,
+    "value": market_value,
+}
+
+
+def market_card(page: str, data: dict) -> tuple[str, dict]:
+    """One page of the market dashboard: (html text, inline keyboard)."""
+    if page not in MARKET_RENDERERS:
+        page = "overview"
+    if not data["cohort"].rows:
+        return market_empty(data)
+    return MARKET_RENDERERS[page](data)
+
+
+
+

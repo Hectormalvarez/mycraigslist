@@ -20,7 +20,7 @@ from telegram.ext import (
     filters,
 )
 
-from mcraigs.v2 import cards, store, urlseed, watches
+from mcraigs.v2 import cards, market, store, urlseed, watches
 from mcraigs.v2.settings import Settings
 
 log = logging.getLogger(__name__)
@@ -53,6 +53,7 @@ class Bridge:
         await app.bot.set_my_commands(
             [
                 BotCommand("watches", "dashboard: pause, edit, drop"),
+                BotCommand("market", "the pool right now: prices, makes, deals"),
                 BotCommand("shortlist", "your saved cars"),
             ]
         )
@@ -64,6 +65,7 @@ class Bridge:
     def _register(self) -> None:
         self.app.add_handler(CommandHandler("watches", self.cmd_watches))
         self.app.add_handler(CommandHandler("start", self.cmd_watches))
+        self.app.add_handler(CommandHandler("market", self.cmd_market))
         self.app.add_handler(CommandHandler("shortlist", self.cmd_shortlist))
         self.app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, self.on_text))
         self.app.add_handler(CallbackQueryHandler(self.on_callback))
@@ -72,9 +74,14 @@ class Bridge:
         chat = update.effective_chat
         return chat is not None and str(chat.id) == self.settings.chat_id
 
-    async def _reply(self, context: ContextTypes.DEFAULT_TYPE, text: str, markup=None) -> None:
+    async def _reply(
+        self, context: ContextTypes.DEFAULT_TYPE, text: str, markup=None, parse_mode=None
+    ) -> None:
         await context.bot.send_message(
-            chat_id=int(self.settings.chat_id), text=text, reply_markup=markup
+            chat_id=int(self.settings.chat_id),
+            text=text,
+            reply_markup=markup,
+            parse_mode=parse_mode,
         )
 
     def _watches_view(self) -> tuple[str, dict]:
@@ -99,6 +106,28 @@ class Bridge:
             )
         ]
         await self._reply(context, cards.shortlist_card(rows))
+
+    async def cmd_market(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """/market - the dashboard's first page; the nav buttons page through."""
+        if not self._is_owner(update):
+            return
+        await self._send_market(context, "overview")
+
+    async def _send_market(self, context: ContextTypes.DEFAULT_TYPE, page: str) -> None:
+        data = market.page_data(self.conn, page)
+        text, markup = cards.market_card(page, data)
+        # /market is the only surface that sends HTML: its tables live in <pre>
+        # blocks, and every dynamic string in them is escaped by cards.
+        await self._reply(context, text, markup, parse_mode="HTML")
+
+    async def _market_callback(self, query, page: str) -> None:
+        data = market.page_data(self.conn, page)
+        text, markup = cards.market_card(page, data)
+        try:
+            await query.edit_message_text(text, reply_markup=markup, parse_mode="HTML")
+        except Exception:  # noqa: BLE001 - "message is not modified" is not an error
+            log.debug("market page edit skipped", exc_info=True)
+        await query.answer()
 
     async def on_text(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         """Rename answers, URL pastes, and the usage fallback."""
@@ -141,6 +170,8 @@ class Bridge:
         try:
             if parts[0] == "st":
                 await self._setup_callback(query, parts)
+            elif parts[0] == "mk" and len(parts) == 2:
+                await self._market_callback(query, parts[1])
             elif parts[0] == "wk" and len(parts) == 3:
                 await self._watch_callback(query, parts[1], parts[2])
             elif parts[0] == "tg" and len(parts) == 3:
