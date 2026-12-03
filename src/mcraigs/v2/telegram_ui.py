@@ -2,6 +2,10 @@
 
 Handlers only marshal: read update -> call watches/store/cards -> send or
 edit. All rendering lives in cards.py (pure, tested). Owner-only by chat id.
+
+`on_callback` splits callback data on ":" and dispatches on the first field;
+the grammar of every namespace is documented at the top of cards.py, which is
+also the file that builds the buttons.
 """
 
 from __future__ import annotations
@@ -52,7 +56,23 @@ def market_target(args: list[str], scope: str | None) -> tuple[str | None, str |
 
 
 class Bridge:
-    """One owner chat, one connection, one pending flow slot at a time."""
+    """One owner chat, one connection, one pending flow slot at a time.
+
+    Three attributes carry the only state that outlives a single update. Each
+    is a handshake where the bot asked a question and the owner's next text
+    message is the answer:
+
+    ``pending_setup``      the Seed on the setup card. Preset taps and typed
+                           values both rewrite it; the `go` verb commits it.
+    ``pending_input``      ``(field, watch)`` for a value being typed in, where
+                           field is price | miles | area | query.
+    ``pending_rename_of``  the watch whose rename is being typed.
+
+    At most one is set: `on_text` dispatches on them in that order and every
+    handler clears the slot it consumed. Setup-card taps and typed values also
+    compare the name they carry against ``pending_setup.suggested_name``, so a
+    keyboard left over from a replaced card cannot write to a new watch.
+    """
 
     def __init__(
         self,
