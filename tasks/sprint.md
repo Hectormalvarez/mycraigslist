@@ -132,7 +132,7 @@ _Superseded 2026-12-01 — kept for the record; see Sprint 6._
 
 ## Sprint 6 — US-007R v2 rebuild (Gate 4 passed: owner path C, rewrite authority granted)
 
-**Status: SHIPPED (2026-12-02) — v2 deployed to usrv-01; 59 tests green; migration rehearsed on a live copy and run on the live DB (437 listings, 438 hits, watch `main` seeded). Owner-side chat verification of the startup card + URL-paste flow is the only open checkbox.** Story: `docs/stories/US-007R.md`. Architecture: ADR-008 (accepted).
+**Status: SHIPPED and owner-verified (2026-12-02).** v2 deployed to usrv-01: migration from v1 intact (437 listings, price history, poster dates, detail HTML), watch `main` seeded, polls healthy, price-drop cards delivered. Owner confirmed in chat: setup card prefills from pasted URLs (budget/zip/radius), preset nudges and custom entries work, Edit Limits works. 63 tests green. Story: `docs/stories/US-007R.md`. Architecture: ADR-008 (accepted).
 
 ### Milestones (one commit per milestone, tests included)
 
