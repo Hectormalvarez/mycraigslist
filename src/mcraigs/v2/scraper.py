@@ -216,7 +216,16 @@ async def enrich_one(
     )
 
 
-def poll_interval_minutes(hour: int) -> int:
+CROWDED_MINUTES = 30  # past this the dashboard says why polls are slow
+NIGHT_MAX_MINUTES = 180  # nobody is awake: three hours still catches up
+# Measured 2026-12-03: cars 347, furniture 356, free stuff 358, all-for-sale
+# 357 rows - and `s=120` returned the identical ids, so there is no page 2.
+# A search at this size is a window onto a bigger market, and it says so.
+LIST_WINDOW_CAP = 340
+SHARED_BUDGET_WATCHES = 2  # two watches at 15 minutes is the traffic baseline
+
+
+def poll_interval_minutes(hour: int, watches_running: int | None = None) -> int:
     """15 minutes from 07:00 to 20:59 local, 60 minutes for the other ten hours.
 
     The posting clock is why: of the 434 cars on the live box, 80% were posted
@@ -224,17 +233,41 @@ def poll_interval_minutes(hour: int) -> int:
     minutes in a window nobody posts to buys nothing - and alerts are held
     overnight anyway ([quiet_hours] 23-07), so a car found at 03:00 is not
     announced until the morning regardless of when it was found.
+
+    With `watches_running`, the same hour is stretched by how many searches are
+    live: one request budget shared, so two watches at 15 minutes and four at 30
+    cost Craigslist exactly the same. Adding a search makes every search a
+    little slower instead of making the bot louder.
     """
-    return POLL_MINUTES if HOT_START_HOUR <= hour < HOT_END_HOUR else NIGHT_POLL_MINUTES
+    base = POLL_MINUTES if HOT_START_HOUR <= hour < HOT_END_HOUR else NIGHT_POLL_MINUTES
+    if not watches_running or watches_running <= SHARED_BUDGET_WATCHES:
+        return base
+    stretched = int(round(base * watches_running / SHARED_BUDGET_WATCHES))
+    if base >= NIGHT_POLL_MINUTES:
+        # Twelve searches would otherwise poll every six hours, which stops
+        # being a watcher: at that point a longer cadence is just absence.
+        return min(stretched, NIGHT_MAX_MINUTES)
+    return stretched
 
 
-def next_wait_seconds(rng: random.Random, hour: int | None = None) -> float:
+def is_crowded(watches_running: int | None) -> bool:
+    """True when the stretch pushes daytime polls past half an hour."""
+    return poll_interval_minutes(12, watches_running) > CROWDED_MINUTES
+
+
+def next_wait_seconds(
+    rng: random.Random, hour: int | None = None, watches_running: int | None = None
+) -> float:
     """One watch's next wait: the window's cadence, jittered by ±2 minutes.
 
     `hour` defaults to the bot's local clock, which is what the polling loop
     wants; tests pass it explicitly so they never depend on when they run.
+    `watches_running` stretches the cadence when several searches share the
+    request budget.
     """
-    base = poll_interval_minutes(datetime.now().hour if hour is None else hour)
+    base = poll_interval_minutes(
+        datetime.now().hour if hour is None else hour, watches_running
+    )
     return rng.uniform((base - JITTER_MINUTES) * 60, (base + JITTER_MINUTES) * 60)
 
 

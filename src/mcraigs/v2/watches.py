@@ -13,7 +13,11 @@ from dataclasses import dataclass
 
 from mcraigs.v2 import store, urlseed
 
-MAX_WATCHES = 5  # politeness cap: each watch costs ~64 list fetches/day at 10m cadence
+# The cap is about honesty, not politeness: past a handful of searches the
+# cadence stretches (scraper.poll_interval_minutes) and every search gets
+# slower, which the dashboard says out loud. Twelve at 07:00-21:00 is one
+# list page every ~7 minutes in total.
+MAX_WATCHES = 12
 # Every button encodes the name (st:/wk:/mk:); 32 chars keeps the longest
 # payload - st:<name>:<price>:<miles>:p:c - inside Telegram's 64-byte cap.
 MAX_NAME_CHARS = 32

@@ -239,3 +239,36 @@ def test_enrich_one_returns_none_instead_of_raising():
 
     # A car page must still render when Craigslist refuses the read.
     assert asyncio.run(run()) is None
+
+
+# ---- the cadence stretches as searches are added (ADR-016) -----------------
+
+
+def test_two_watches_keep_the_cadence_they_have_always_had():
+    assert scraper.poll_interval_minutes(12, 1) == scraper.POLL_MINUTES
+    assert scraper.poll_interval_minutes(12, 2) == scraper.POLL_MINUTES
+    assert scraper.poll_interval_minutes(12) == scraper.POLL_MINUTES
+
+
+def test_more_searches_share_one_request_budget():
+    """Two at 15 minutes and four at 30 cost Craigslist the same."""
+    expected = {3: 22, 4: 30, 5: 38, 6: 45, 8: 60, 12: 90}
+    for watches, minutes in expected.items():
+        assert scraper.poll_interval_minutes(12, watches) == minutes, watches
+
+
+def test_the_night_cadence_stretches_but_stops_at_three_hours():
+    assert scraper.poll_interval_minutes(2, 2) == 60
+    assert scraper.poll_interval_minutes(2, 4) == 120
+    assert scraper.poll_interval_minutes(2, 12) == scraper.NIGHT_MAX_MINUTES
+
+
+def test_crowding_starts_the_notice_at_five_searches():
+    assert scraper.is_crowded(4) is False  # 30 minutes is still acceptable
+    assert scraper.is_crowded(5) is True
+
+
+def test_the_jitter_rides_on_top_of_the_stretched_cadence():
+    rng = random.Random(0)
+    waits = [scraper.next_wait_seconds(rng, 12, 6) for _ in range(50)]
+    assert all(43 * 60 <= wait <= 47 * 60 for wait in waits), (min(waits), max(waits))

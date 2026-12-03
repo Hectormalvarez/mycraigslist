@@ -1106,3 +1106,28 @@ def test_an_alert_for_furniture_has_no_mileage_line(conn):
     car_text, _ = cards.alert_card(listing, "civic")
     assert car_text.startswith(flows.CARS.emoji)
     assert "mileage n/a" in car_text
+
+
+def poll_health(conn, watch_name, result_count, hours_ago=0.1):
+    conn.execute(
+        "INSERT INTO poll_health (watch_name, ts, ok, result_count) VALUES (?,?,?,?)",
+        (watch_name, ts(hours_ago), 1, result_count),
+    )
+    conn.commit()
+
+
+def test_a_pool_at_craigslist_cap_says_it_is_a_window(conn):
+    """~360 rows is the page size, not the market (measured 2026-12-03)."""
+    furniture_watch(conn)
+    poll_health(conn, "furn", 356)
+    data = market.page_data(conn, "overview", watch="furn", now=NOW)
+    text, _ = cards.market_card("overview", data)
+    assert "window: 356 rows is Craigslist's cap" in text
+
+
+def test_a_small_pool_is_not_labelled_a_window(conn):
+    furniture_watch(conn)
+    poll_health(conn, "furn", 9)
+    data = market.page_data(conn, "overview", watch="furn", now=NOW)
+    text, _ = cards.market_card("overview", data)
+    assert "window:" not in text

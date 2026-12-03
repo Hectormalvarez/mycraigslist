@@ -119,7 +119,21 @@ class WatchManager:
                         raise
                     except Exception:  # noqa: BLE001
                         log.exception("shortlist check failed; continuing")
-            await asyncio.sleep(self.next_wait(self.rng))
+            await asyncio.sleep(self._sleep_seconds())
+
+    def _sleep_seconds(self) -> float:
+        """How long this cycle sleeps, stretched by how many searches are live.
+
+        The real clock is told the count so several watches share one request
+        budget, and every search slows down a little instead of the bot getting
+        louder. A test's injected clock keeps its own signature: it already
+        knows what it wants to return.
+        """
+        if self.next_wait is not scraper.next_wait_seconds:
+            return self.next_wait(self.rng)
+        return self.next_wait(
+            self.rng, watches_running=watches.count_watches(self.conn)
+        )
 
     async def on_watch_created(self, watch: watches.Watch) -> None:
         """Immediate baseline scan: newest-3 alerts, the rest seeded silently."""

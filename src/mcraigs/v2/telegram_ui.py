@@ -151,7 +151,14 @@ class Bridge:
 
     def _watches_view(self) -> tuple[str, dict]:
         """One row per watch, counted the same way /market counts its pool."""
-        return cards.watches_card(self._market_items(), updated_at=datetime.now())
+        items = self._market_items()
+        return cards.watches_card(
+            items,
+            next_poll_minutes=scraper.poll_interval_minutes(
+                datetime.now().hour, len(items)
+            ),
+            updated_at=datetime.now(),
+        )
 
     async def _watches_callback(self, query) -> None:
         """`wk:home` - the dashboard, edited into whatever market page is open.

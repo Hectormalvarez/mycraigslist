@@ -10,7 +10,7 @@ from __future__ import annotations
 import html
 from datetime import datetime
 
-from mcraigs.v2 import flows, market, store, watches
+from mcraigs.v2 import flows, market, scraper, store, watches
 from mcraigs.v2.urlseed import Seed, purveyor_from_url
 
 PRICE_PRESETS = (8000, 10000, 12000, 15000)
@@ -213,6 +213,13 @@ def watches_card(
     if next_poll_minutes is not None:
         header += f" \u00b7 next poll in ~{next_poll_minutes}m"
     lines = [f"\U0001f4e1 {header}"]
+    if scraper.is_crowded(count):
+        # The cap is not about politeness alone: past a handful of searches the
+        # cadence stretches, and a slow poll with no explanation reads as broken.
+        lines.append(
+            f"\u23f1 {count} searches \u00b7 each waits ~{next_poll_minutes}m"
+            " (one request budget, shared)"
+        )
     rows: list[list[dict]] = []
     for watch, stats in items:
         state = " \u23f8" if watch.paused else ""
@@ -288,6 +295,12 @@ def home_card(
     if stats.get("last_poll_ok") is False:
         footer += " \u00b7 last poll failed"
     lines.append(footer)
+    if scraper.is_crowded(len(items)):
+        lines.append(
+            f"\u23f1 {len(items)} searches \u00b7 polls every "
+            f"{scraper.poll_interval_minutes(12, len(items))}m while they share"
+            " one request budget"
+        )
     for watch, watch_stats_ in items:
         state = " \u23f8" if watch.paused else ""
         keywords = watch_stats_.get("keywords") or "any car"
@@ -629,6 +642,13 @@ def _header(page: str, data: dict) -> str:
         notes.append(f"polled {_age_label(search['last_poll_age'])} ago")
     if search.get("changed_age") is not None and search["changed_age"] <= 48:
         notes.append(f"search changed {_age_label(search['changed_age'])} ago")
+    if (search.get("result_count") or 0) >= scraper.LIST_WINDOW_CAP:
+        # Craigslist serves one page of ~360 results and ignores `s=`, so a
+        # search this large is a window onto a bigger market. Saying so is the
+        # difference between "this is the market" and "this is what we can see".
+        notes.append(
+            f"window: {search['result_count']} rows is Craigslist's cap"
+        )
     if notes:
         text += "\n" + " \u00b7 ".join(notes)
     return text

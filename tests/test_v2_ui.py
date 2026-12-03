@@ -334,7 +334,8 @@ def test_watches_card_rows_and_toggle(tmp_path):
     stats = {"seen": 34, "active": 30, "in_budget": 28, "unique": 27}
     items = [(w, stats) for w in watches.list_watches(conn)]
     text, markup = cards.watches_card(items)
-    assert "1/5" in text and "1 paused" in text and "34 seen" in text
+    assert f"1/{watches.MAX_WATCHES}" in text  # the cap, not a hardcoded 5
+    assert "1 paused" in text and "34 seen" in text
     assert "28 in budget" in text and "30 active" in text
     row = markup["inline_keyboard"][0]
     # The search's own row leads with its name: with two watches the rows are
@@ -851,3 +852,35 @@ def test_the_general_flow_will_not_start_without_keywords(tmp_path):
     assert bridge.pending_setup is None
     assert "needs words" in context.bot.sent[-1]["text"]
     assert bridge.pending_input == ("flow", "anything")  # still waiting for words
+
+
+def test_the_dashboard_explains_slower_polls_when_searches_pile_up(tmp_path):
+    s = settings_mod.load_settings(write_settings(tmp_path, MINIMAL))
+    conn = store.connect(tmp_path / "cars.db")
+    for i in range(6):
+        watches.upsert_watch(
+            conn, f"s{i}", f"https://x.test/s?cat=cta&query=q{i}", 8000, 150000
+        )
+    bridge = Bridge(s, conn)
+    items = bridge._market_items()
+
+    text, _ = cards.watches_card(items, next_poll_minutes=45)
+    assert "each waits ~45m" in text
+    assert "6/" + str(watches.MAX_WATCHES) in text
+
+    home_text, _ = cards.home_card(items, {})
+    assert "polls every 45m" in home_text
+
+
+def test_a_couple_of_searches_are_not_warned_about(tmp_path):
+    s = settings_mod.load_settings(write_settings(tmp_path, MINIMAL))
+    conn = store.connect(tmp_path / "cars.db")
+    for i in range(2):
+        watches.upsert_watch(
+            conn, f"s{i}", f"https://x.test/s?cat=cta&query=q{i}", 8000, 150000
+        )
+    items = Bridge(s, conn)._market_items()
+    text, _ = cards.watches_card(items, next_poll_minutes=15)
+    assert "one request budget" not in text
+    home_text, _ = cards.home_card(items, {})
+    assert "polls every" not in home_text

@@ -780,7 +780,8 @@ def search_context(
     if row is None:
         return {}
     poll = conn.execute(
-        "SELECT ts, ok FROM poll_health WHERE watch_name = ? ORDER BY id DESC LIMIT 1",
+        "SELECT ts, ok, result_count FROM poll_health"
+        " WHERE watch_name = ? ORDER BY id DESC LIMIT 1",
         (watch,),
     ).fetchone()
     change = conn.execute(
@@ -796,6 +797,9 @@ def search_context(
         "paused": bool(row["paused"]),
         "last_poll_age": hours_since(row["last_polled_at"], now),
         "poll_ok": None if poll is None else bool(poll["ok"]),
+        # How big the last page was: at the cap, the pool is a window
+        # onto a bigger market and every count on this screen inherits it.
+        "result_count": None if poll is None else poll["result_count"],
         "changed_at": None if change is None else change["changed_at"],
         "changed_reason": None if change is None else change["reason"],
         "changed_age": None if change is None else hours_since(change["changed_at"], now),
