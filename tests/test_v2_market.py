@@ -254,6 +254,35 @@ def test_scoped_cohort_carries_the_search_label(conn):
     assert market.load_cohort(conn, now=NOW).query is None
 
 
+# ---- watch stats ---------------------------------------------------------
+
+
+def test_watch_stats_agree_with_the_scoped_cohort_and_store_count(conn):
+    fleet(conn)
+    watch(conn, "civic", 12000, 140000)
+    watch(conn, "trucks", 20000, 200000)
+    for listing_id in ("c1", "c3", "c5", "rich"):
+        hit(conn, listing_id, "civic")
+    hit(conn, "f1", "trucks")
+
+    stats = market.watch_stats(conn, "civic", now=NOW)
+    cohort = market.load_cohort(conn, now=NOW, watch="civic")
+    assert stats["seen"] == store.count_for_watch(conn, "civic") == 4
+    assert stats["active"] == cohort.active
+    assert stats["in_budget"] == cohort.in_budget == 3  # 'rich' over the cap
+    assert stats["max_price"] == 12000 and stats["max_miles"] == 140000
+
+
+def test_page_data_passes_the_scope_through(conn):
+    add(conn, "c1", "2012 Honda Civic", 6000, year=2012, miles=100000)
+    watch(conn, "civic", 12000, None)
+    hit(conn, "c1", "civic")
+
+    data = market.page_data(conn, "overview", now=NOW, watch="civic")
+    assert data["cohort"].watch_name == "civic"
+    assert data["cohort"].unique == 1
+
+
 # ---- primitives ----------------------------------------------------------
 
 

@@ -443,13 +443,35 @@ def standouts(rows: list[dict], limit: int = 10, min_comps: int = 5) -> list[dic
     return results[:limit]
 
 
-def page_data(conn, page: str = "overview", now: datetime | None = None) -> dict:
+def watch_stats(conn, name: str, now: datetime | None = None) -> dict:
+    """The numbers /watches and /market both show for one search.
+
+    `seen` is the all-time hit count - the same quantity `store.count_for_watch`
+    reports - while active/in-budget/unique come from the scoped cohort. One
+    source means the dashboard and the market page can never disagree about
+    what this search is holding.
+    """
+    cohort = load_cohort(conn, now=now, watch=name)
+    return {
+        "seen": cohort.tracked,
+        "active": cohort.active,
+        "in_budget": cohort.in_budget,
+        "unique": cohort.unique,
+        "max_price": cohort.max_price,
+        "max_miles": cohort.max_miles,
+    }
+
+
+def page_data(
+    conn, page: str = "overview", now: datetime | None = None, watch: str | None = None
+) -> dict:
     """Everything one dashboard page needs, computed in a single pass.
 
     The UI layer stays thin: it asks for a page and renders what comes back,
     so a new page is a renderer here plus one entry in cards.MARKET_RENDERERS.
+    `watch` scopes the whole page to one search's pool and budget.
     """
-    cohort = load_cohort(conn, now=now)
+    cohort = load_cohort(conn, now=now, watch=watch)
     rows = cohort.rows
     payload: dict = {"cohort": cohort}
 
