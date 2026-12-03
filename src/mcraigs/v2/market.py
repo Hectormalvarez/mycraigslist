@@ -14,6 +14,8 @@ import statistics
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
+from mcraigs.v2 import urlseed
+
 ACTIVE_HOURS = 48  # a row not seen by any poll in this window is stale
 PRICE_FLOOR = 500  # below this: bait, parts, or a typo - never part of a market
 DUP_TITLE_CHARS = 32  # dedupe key = first N chars of a normalized title + price
@@ -71,6 +73,7 @@ class Cohort:
     max_price: int | None
     max_miles: int | None
     watch_name: str | None = None  # scope: one watch's search, or None for all
+    query: str | None = None  # the human search behind that watch, when known
 
 
 def parse_ts(value: str | None) -> datetime | None:
@@ -125,6 +128,21 @@ def active_caps(conn) -> tuple[int | None, int | None]:
     prices = [row[0] for row in rows if row[0] is not None]
     miles = [row[1] for row in rows if row[1] is not None]
     return (max(prices) if prices else None, max(miles) if miles else None)
+
+
+def watch_label(conn, name: str) -> str | None:
+    """The human search a watch stands for: 'honda civic', not 'honda-civic'.
+
+    Read back out of the stored URL so the header names the same query the
+    owner pasted. Falls back to the watch name when the URL carries no query,
+    and returns None when the watch is gone - a dropped watch must not relabel
+    an old page.
+    """
+    row = conn.execute("SELECT url FROM watches WHERE name = ?", (name,)).fetchone()
+    if row is None:
+        return None
+    seed = urlseed.find_seed(row["url"], set())
+    return seed.query if seed and seed.query else name
 
 
 def _watch_caps(conn, name: str) -> tuple[int | None, int | None]:
@@ -218,6 +236,7 @@ def load_cohort(
         max_price=max_price,
         max_miles=max_miles,
         watch_name=watch,
+        query=watch_label(conn, watch) if watch else None,
     )
 
 

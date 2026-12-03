@@ -58,14 +58,14 @@ def conn(tmp_path):
     return store.connect(tmp_path / "cars.db")
 
 
-def watch(conn, name, max_price=None, max_miles=None, paused=False):
+def watch(conn, name, max_price=None, max_miles=None, paused=False, url=None):
     conn.execute(
         "INSERT OR REPLACE INTO watches"
         " (name, url, max_price, max_miles, paused, created_at)"
         " VALUES (?,?,?,?,?,?)",
         (
             name,
-            f"https://x.test/search/cta?query={name}",
+            url or f"https://x.test/search/cta?query={name}",
             max_price,
             max_miles,
             int(paused),
@@ -219,7 +219,39 @@ def test_unknown_watch_yields_an_empty_scope_not_an_error(conn):
     fleet(conn)
     cohort = market.load_cohort(conn, now=NOW, watch="dropped")
     assert cohort.rows == [] and cohort.tracked == 0
-    assert cohort.watch_name == "dropped"
+    assert cohort.watch_name == "dropped" and cohort.query is None
+
+
+# ---- watch label ---------------------------------------------------------
+
+
+def test_watch_label_reads_the_search_query_back_out_of_the_url(conn):
+    watch(
+        conn,
+        "civic",
+        url="https://austin.craigslist.org/search/cta?query=honda+civic&purveyor=owner",
+    )
+    assert market.watch_label(conn, "civic") == "honda civic"
+    assert market.watch_label(conn, "missing") is None
+
+
+def test_watch_label_falls_back_to_the_name(conn):
+    watch(conn, "trucks")  # a non-craigslist host carries no searchable query
+    assert market.watch_label(conn, "trucks") == "trucks"
+
+
+def test_scoped_cohort_carries_the_search_label(conn):
+    add(conn, "c1", "2012 Honda Civic", 6000, year=2012, miles=100000)
+    watch(
+        conn,
+        "civic",
+        12000,
+        url="https://austin.craigslist.org/search/cta?query=honda+civic",
+    )
+    hit(conn, "c1", "civic")
+
+    assert market.load_cohort(conn, now=NOW, watch="civic").query == "honda civic"
+    assert market.load_cohort(conn, now=NOW).query is None
 
 
 # ---- primitives ----------------------------------------------------------
