@@ -38,6 +38,26 @@ def slugify(text: str) -> str:
     return _SLUG_RE.sub("-", text.lower()).strip("-") or "watch"
 
 
+def category_from_url(url: str) -> str | None:
+    """The Craigslist category code a watch URL targets ('cta', 'bik', 'fur'...).
+
+    Prefers the explicit `cat` param; falls back to the `search/<area>/<cat>`
+    path shape. None when the URL carries no category, so rows stay unlabelled
+    rather than inheriting a guess - which matters once one database holds
+    several categories.
+    """
+    parsed = urlparse(url)
+    explicit = dict(parse_qsl(parsed.query)).get("cat", "").strip().lower()
+    if explicit:
+        return explicit[:16]
+    parts = [part for part in parsed.path.split("/") if part]
+    if len(parts) >= 2 and parts[0] == "search":
+        candidate = parts[-1].lower()
+        if candidate not in {"search", "city", "area"} and len(candidate) <= 8:
+            return candidate
+    return None
+
+
 def replace_params(url: str, **updates: str | None) -> str:
     """Set/replace query params on a seed URL; None removes a key."""
     parsed = urlparse(url)

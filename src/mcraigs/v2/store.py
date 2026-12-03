@@ -10,13 +10,14 @@ so connect() can run on fresh installs and on the live pre-v2 database alike.
 
 from __future__ import annotations
 
+import gzip
 import json
 import sqlite3
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
 
-from mcraigs.parser import ListingRow
+from mcraigs.parser import DetailInfo, ListingRow
 
 SCHEMA_V2 = """
 CREATE TABLE IF NOT EXISTS listings (
@@ -36,6 +37,10 @@ CREATE TABLE IF NOT EXISTS listings (
     year        INTEGER,
     photo_url   TEXT,
     status      TEXT NOT NULL DEFAULT 'new',
+    title_status TEXT,
+    attrs       TEXT,
+    detail_gz   BLOB,
+    category    TEXT,
     raw_json    TEXT NOT NULL
 );
 
@@ -130,15 +135,29 @@ def connect(db_path: str | Path) -> sqlite3.Connection:
         ("detail_html", "TEXT"),
         ("photo_url", "TEXT"),
         ("status", "TEXT NOT NULL DEFAULT 'new'"),
+        # capture contract: everything a detail page yields is persisted, so a
+        # parser improvement can be re-applied to stored pages, not just new ones
+        ("title_status", "TEXT"),
+        ("attrs", "TEXT"),
+        ("detail_gz", "BLOB"),
+        ("category", "TEXT"),
     ):
         _ensure_column(conn, "listings", column, decl)
     return conn
 
 
 def upsert_listings(
-    conn: sqlite3.Connection, rows: list[ListingRow], now: str | None = None
+    conn: sqlite3.Connection,
+    rows: list[ListingRow],
+    now: str | None = None,
+    category: str | None = None,
 ) -> list[str]:
-    """Insert or refresh rows; return the listing_ids seen for the first time."""
+    """Insert or refresh rows; return the listing_ids seen for the first time.
+
+    `category` (the watch's Craigslist `cat`) is stamped on every row it sees, so
+    one database can hold cars, bikes and furniture without ambiguity. A later
+    watch of another category never blanks an existing value.
+    """
     now = now or utcnow_iso()
     existing = {lid for (lid,) in conn.execute("SELECT listing_id FROM listings")}
     fresh = [row.listing_id for row in rows if row.listing_id not in existing]
@@ -148,14 +167,15 @@ def upsert_listings(
             """
             INSERT INTO listings
                 (listing_id, first_seen, last_seen, title, price, miles,
-                 location, url, year, raw_json)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 location, url, year, category, raw_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(listing_id) DO UPDATE SET
                 last_seen = excluded.last_seen,
                 title = excluded.title,
                 price = excluded.price,
                 miles = COALESCE(excluded.miles, listings.miles),
                 location = excluded.location,
+                category = COALESCE(excluded.category, listings.category),
                 raw_json = excluded.raw_json
             """,
             (
@@ -168,6 +188,7 @@ def upsert_listings(
                 row.location,
                 row.url,
                 row.year,
+                category,
                 json.dumps(asdict(row), sort_keys=True),
             ),
         )
@@ -267,6 +288,55 @@ def update_listing_miles(
     """Detail-page odometer wins; the list page never carries one."""
     conn.execute(
         "UPDATE listings SET miles = ? WHERE listing_id = ?", (miles, listing_id)
+    )
+    conn.commit()
+
+
+def update_detail(
+    conn: sqlite3.Connection,
+    listing_id: str,
+    info: DetailInfo,
+    *,
+    photo_url: str | None = None,
+    html: str | None = None,
+) -> None:
+    """Persist everything one detail fetch revealed - the capture contract.
+
+    Before this, a detail page cost a request and yielded only miles. Now the
+    odometer, seller type, title status, both dates, every structured attribute
+    and a gzipped copy of the page land in the row, so analysis and future
+    parser improvements have material to work with.
+
+    Nullable facts are COALESCEd, so a thinner page never erases a fuller one.
+    The gzipped page is first-write-wins (the v1 `detail_html` rule): a later
+    price edit must not destroy the evidence a re-parse would need.
+    """
+    attrs_json = json.dumps(info.attrs, sort_keys=True) if info.attrs else None
+    detail_gz = gzip.compress(html.encode("utf-8"), compresslevel=6) if html else None
+    conn.execute(
+        """
+        UPDATE listings SET
+            miles        = COALESCE(?, miles),
+            seller_type  = COALESCE(?, seller_type),
+            title_status = COALESCE(?, title_status),
+            posted_at    = COALESCE(?, posted_at),
+            updated_at   = COALESCE(?, updated_at),
+            attrs        = COALESCE(?, attrs),
+            detail_gz    = COALESCE(detail_gz, ?),
+            photo_url    = COALESCE(photo_url, ?)
+        WHERE listing_id = ?
+        """,
+        (
+            info.miles,
+            info.seller_type,
+            info.title_status,
+            info.posted_at,
+            info.updated_at,
+            attrs_json,
+            detail_gz,
+            photo_url,
+            listing_id,
+        ),
     )
     conn.commit()
 

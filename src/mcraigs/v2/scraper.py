@@ -118,11 +118,17 @@ def extract_photo_url(html: str) -> str | None:
 
 @dataclass(frozen=True)
 class DetailResult:
-    """One detail-page read: the facts plus the photo for the alert card."""
+    """One detail-page read: the facts, the photo, and the page itself.
+
+    `html` is carried so the caller can persist the raw evidence (gzipped);
+    the fetch is already paid for, so discarding it would be the expensive
+    choice, not keeping it.
+    """
 
     listing_id: str
     info: DetailInfo
     photo_url: str | None
+    html: str = ""
 
 
 def detail_candidates(
@@ -170,6 +176,7 @@ async def ensure_details(
                 listing_id=row.listing_id,
                 info=parse_detail_page(fetched.html),
                 photo_url=extract_photo_url(fetched.html),
+                html=fetched.html,
             )
         )
     return results

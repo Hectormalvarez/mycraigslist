@@ -101,7 +101,13 @@ def parse_search_page(html: str) -> list[ListingRow]:
 
 @dataclass(frozen=True)
 class DetailInfo:
-    """What a detail page adds over a list row."""
+    """What a detail page adds over a list row.
+
+    `attrs` is every structured attribute Craigslist exposes for the posting,
+    keyed by its stable class name (`auto_miles`, `condition`, `auto_title_status`,
+    `makemodel`, ...). Cars are the first consumer; the same keys exist for other
+    categories, so nothing here is car-specific beyond the `miles` convenience.
+    """
 
     miles: int | None = None
     seller_type: str | None = None
@@ -109,6 +115,7 @@ class DetailInfo:
     price: int | None = None
     posted_at: str | None = None
     updated_at: str | None = None
+    attrs: dict[str, str] = field(default_factory=dict)
 
 
 _ODOMETER_RE = re.compile(r"odometer:\s*([\d,]+)", re.I)
@@ -119,13 +126,57 @@ _TITLE_STATUS_RE = re.compile(
 )
 
 
+def parse_attrs(soup: BeautifulSoup) -> dict[str, str]:
+    """Every structured attribute on a detail page, keyed by its Craigslist class.
+
+    Markup is uniform across categories::
+
+        <div class="attr auto_miles">
+          <span class="labl">odometer:</span>
+          <span class="valu">179,628</span>
+        </div>
+
+    The class after ``attr`` is stable (`auto_miles`, `condition`,
+    `auto_title_status`, `size`, ...), which is what lets one extractor serve
+    every category. The ``important`` group carries the canonical make/model as
+    ``valu makemodel`` - worth keeping because listing titles are free text.
+    """
+    attrs: dict[str, str] = {}
+    for div in soup.select("div.attr"):
+        classes = [name for name in (div.get("class") or []) if name != "attr"]
+        key = classes[0] if classes else ""
+        values = div.select("span.valu")
+        if key == "important":
+            for value_el in values:
+                value_classes = [
+                    name for name in (value_el.get("class") or []) if name != "valu"
+                ]
+                text = value_el.get_text(" ", strip=True)
+                if value_classes and value_classes[0] != "year" and text:
+                    attrs.setdefault(value_classes[0], text)  # year is parsed already
+            continue
+        if not key:
+            continue
+        text = " ".join(el.get_text(" ", strip=True) for el in values).strip()
+        if text:
+            attrs.setdefault(key, text)
+    return attrs
+
+
+def _attr_miles(attrs: dict[str, str]) -> int | None:
+    """Miles from the attribute group, for pages whose prose regex misses."""
+    raw = (attrs.get("auto_miles") or attrs.get("odometer") or "").replace(",", "").strip()
+    return int(raw) if raw.isdigit() else None
+
+
 def parse_detail_page(html: str) -> DetailInfo:
     """Miles, seller type, and title status from one listing detail page."""
     soup = BeautifulSoup(html, "html.parser")
     text = soup.get_text(" ", strip=True)
+    attrs = parse_attrs(soup)
 
     odometer = _ODOMETER_RE.search(text)
-    miles = int(odometer.group(1).replace(",", "")) if odometer else None
+    miles = int(odometer.group(1).replace(",", "")) if odometer else _attr_miles(attrs)
 
     title_tag = (soup.title.string or "").lower() if soup.title else ""
     if "by owner" in title_tag:
@@ -151,8 +202,13 @@ def parse_detail_page(html: str) -> DetailInfo:
     return DetailInfo(
         miles=miles,
         seller_type=seller_type,
-        title_status=title_status.group(1).strip() if title_status else None,
+        title_status=(
+            title_status.group(1).strip()
+            if title_status
+            else attrs.get("auto_title_status")
+        ),
         price=parse_price(price_el.get_text(strip=True)) if price_el else None,
         posted_at=posted_el.get("datetime") if posted_el else None,
         updated_at=updated_at,
+        attrs=attrs,
     )

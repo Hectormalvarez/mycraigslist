@@ -17,7 +17,7 @@ from datetime import datetime
 import httpx
 
 from mcraigs.parser import parse_search_page
-from mcraigs.v2 import cards, outbox, scraper, store, watches
+from mcraigs.v2 import cards, outbox, scraper, store, urlseed, watches
 from mcraigs.v2.settings import Settings
 
 log = logging.getLogger(__name__)
@@ -133,7 +133,9 @@ class WatchManager:
         store.set_meta(self.conn, hash_key, page.sha256)
 
         rows = parse_search_page(page.html)
-        store.upsert_listings(self.conn, rows)
+        store.upsert_listings(
+            self.conn, rows, category=urlseed.category_from_url(watch.url)
+        )
         new_hits = store.record_watch_hits(
             self.conn, [row.listing_id for row in rows], watch.name
         )
@@ -195,12 +197,21 @@ class WatchManager:
             detail = by_id.get(row.listing_id)
             if detail is None:
                 continue  # fetch failed: no miles, card still goes out (v1 rule)
-            if detail.info.miles is not None:
-                store.update_listing_miles(self.conn, row.listing_id, detail.info.miles)
-                if watch.max_miles is not None and detail.info.miles > watch.max_miles:
-                    continue  # over the mileage budget: never alerted
-            if detail.photo_url:
-                store.set_photo_url(self.conn, row.listing_id, detail.photo_url)
+            # Capture first, budget second. A car over the mileage ceiling is
+            # still market data; dropping it here is how coverage used to be lost.
+            store.update_detail(
+                self.conn,
+                row.listing_id,
+                detail.info,
+                photo_url=detail.photo_url,
+                html=detail.html,
+            )
+            if (
+                detail.info.miles is not None
+                and watch.max_miles is not None
+                and detail.info.miles > watch.max_miles
+            ):
+                continue  # over the mileage budget: never alerted
             queued += self._queue_card(row.listing_id, watch.name, prev_price=None)
         return queued
 
