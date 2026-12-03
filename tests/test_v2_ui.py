@@ -408,6 +408,43 @@ def test_shortlist_and_usage_cards():
     assert "pasted Craigslist" in cards.usage_card()
 
 
+def test_a_shortlisted_car_that_left_craigslist_is_marked_not_hidden():
+    text = cards.shortlist_card(
+        [
+            {
+                "title": "1998 Civic",
+                "price": 9000,
+                "url": "https://x.test/A",
+                "removed_at": "2026-12-03T04:10:00+00:00",
+            }
+        ]
+    )
+    assert "1998 Civic" in text  # the record stays: nothing is deleted
+    assert "no longer listed (2026-12-03)" in text
+    assert "https://x.test/A" in text
+
+
+def test_the_gone_card_says_what_happened_and_goes_home():
+    text, markup = cards.gone_card({"title": "1998 Civic", "price": 4700})
+    assert "No longer listed" in text and "$4,700" in text
+    assert "nothing was deleted" in text.lower()
+    callbacks = [button["callback_data"] for row in markup["inline_keyboard"] for button in row]
+    assert "hm:home" in callbacks
+
+
+def test_the_car_page_leads_with_the_gone_status():
+    detail = {
+        "listing_id": "A",
+        "title": "1998 Civic",
+        "price": 4700,
+        "removed_at": "2026-12-03T04:10:00+00:00",
+        "days": 4,
+        "days_source": "posted",
+    }
+    text, _ = cards.car_card(detail)
+    assert "no longer listed 2026-12-03" in text
+
+
 def test_market_target_routes_legacy_scoped_and_home_callbacks():
     assert market_target(["home"], "civic") == (None, None)
     assert market_target([], None) == (None, None)

@@ -135,8 +135,8 @@ class Bridge:
         rows = [
             dict(row)
             for row in self.conn.execute(
-                "SELECT title, price, url FROM listings"
-                " WHERE status = ? ORDER BY last_seen DESC",
+                "SELECT title, price, url, removed_at, last_seen FROM listings"
+                " WHERE status = ? ORDER BY removed_at IS NULL DESC, last_seen DESC",
                 (store.STATUS_SHORTLISTED,),
             )
         ]

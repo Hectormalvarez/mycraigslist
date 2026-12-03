@@ -375,10 +375,33 @@ def shortlist_card(rows: list[dict]) -> str:
     lines = [f"\u2b50 Shortlisted ({len(rows)}):"]
     for listing in rows[:10]:
         price = f" ${listing['price']:,}" if listing.get("price") else ""
+        gone = listing.get("removed_at")
+        # A saved car whose post 404s keeps its row: the record is the point.
+        # The marker is what stops an owner driving to look at a car that sold.
+        mark = f"\n  \u274c no longer listed ({gone[:10]})" if gone else ""
         lines.append(
-            f"\u2022 {html.escape((listing['title'] or '')[:70])}{price}\n  {listing.get('url', '')}"
+            f"\u2022 {html.escape((listing['title'] or '')[:70])}{price}{mark}\n"
+            f"  {listing.get('url', '')}"
         )
     return "\n".join(lines)
+
+
+def gone_card(listing: dict) -> tuple[str, dict]:
+    """The one message the shortlist earns: a saved car left Craigslist."""
+    title = html.escape((listing.get("title") or "A shortlisted car")[:120])
+    price = f" \u2014 ${listing['price']:,}" if listing.get("price") else ""
+    text = (
+        f"\u274c <b>No longer listed</b>\n{title}{price}\n"
+        "The post answers 404, so it sold, expired or was pulled. "
+        "Nothing was deleted - the car stays in your records and on the shortlist."
+    )
+    markup = {
+        "inline_keyboard": [
+            [{"text": "\u2b50 Shortlist", "callback_data": "hm:shortlist"}],
+            [{"text": "\U0001f3e0 Home", "callback_data": "hm:home"}],
+        ]
+    }
+    return text, markup
 
 
 def usage_card() -> str:
@@ -775,6 +798,9 @@ def _car_specs(detail: dict, watch: str | None = None) -> list[tuple[str, str]]:
         ("seller", detail.get("seller_type") or "unknown"),
         ("title", detail.get("title_status") or "unknown"),
     ]
+    removed = detail.get("removed_at")
+    if removed:  # first line above the facts: the car is not for sale any more
+        specs.insert(0, ("status", f"\u274c no longer listed {removed[:10]}"))
     specs += list(detail.get("facts") or [])
     found = ", ".join(detail.get("found_by") or [])
     # Provenance earns a line only when it says something the header does not:
