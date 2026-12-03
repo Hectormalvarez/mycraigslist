@@ -6,8 +6,10 @@ edit. All rendering lives in cards.py (pure, tested). Owner-only by chat id.
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import logging
+import time
 
 from telegram import BotCommand, Update
 from telegram.ext import (
@@ -20,10 +22,12 @@ from telegram.ext import (
     filters,
 )
 
-from mcraigs.v2 import cards, market, store, urlseed, watches
+from mcraigs.v2 import cards, market, scraper, store, urlseed, watches
 from mcraigs.v2.settings import Settings
 
 log = logging.getLogger(__name__)
+
+ON_DEMAND_GAP = 2.0  # seconds between two on-demand detail reads
 
 
 def market_target(args: list[str], scope: str | None) -> tuple[str | None, str | None]:
@@ -58,7 +62,9 @@ class Bridge:
         self.on_watch_created = on_watch_created or (lambda watch: None)
         self.pending_setup: urlseed.Seed | None = None
         self.pending_rename_of: str | None = None
-        self.pending_input: tuple[str, str] | None = None  # (price|miles|area, watch)
+        self.pending_input: tuple[str, str] | None = None  # (price|miles|area|query, watch)
+        self._detail_lock = asyncio.Lock()  # one on-demand read at a time
+        self._last_detail_fetch = 0.0  # monotonic; throttles rapid taps
         self.app: Application = (
             ApplicationBuilder()
             .token(settings.bot_token)
@@ -177,13 +183,82 @@ class Bridge:
         text, markup = cards.market_card(page, data)
         await self._edit_market(query, text, markup)
 
-    async def _edit_market(self, query, text: str, markup: dict) -> None:
+    async def _render_market(self, query, text: str, markup: dict) -> None:
         """Edit the market message in place, tolerating "not modified"."""
         try:
             await query.edit_message_text(text, reply_markup=markup, parse_mode="HTML")
         except Exception:  # noqa: BLE001 - "message is not modified" is not an error
             log.debug("market edit skipped", exc_info=True)
+
+    async def _edit_market(self, query, text: str, markup: dict) -> None:
+        await self._render_market(query, text, markup)
         await query.answer()
+
+    async def _enrich_listing(self, listing_id: str) -> bool:
+        """Fill a car's stored facts the first time it is opened.
+
+        The poll loop only enriches listings it is about to alert on, so a row
+        that arrived any other way stays bare forever. Reading it here bounds
+        the cost by attention: one request for a car someone actually looked
+        at, and never again once its facts are stored.
+
+        A page we already hold is re-parsed instead of re-fetched (no request),
+        rapid taps are throttled, reads are serialized, and a failure returns
+        False so the card still renders with its unknowns.
+        """
+        listing = store.get_listing(self.conn, listing_id)
+        if listing is None:
+            return False
+        if listing.get("posted_at") and listing.get("miles") and listing.get("attrs"):
+            return False  # already complete: nothing to gain
+        stored = store.get_detail_html(self.conn, listing_id)
+        if stored:
+            store.update_detail(
+                self.conn,
+                listing_id,
+                scraper.parse_detail_page(stored),
+                photo_url=scraper.extract_photo_url(stored),
+                html=stored,
+            )
+            return True
+        now = time.monotonic()
+        if now - self._last_detail_fetch < ON_DEMAND_GAP:
+            return False  # a second tap in the same breath reuses the first read
+        self._last_detail_fetch = now
+        async with self._detail_lock, scraper.make_client(timeout=8.0) as client:
+            result = await scraper.enrich_one(client, listing_id, listing["url"])
+        if result is None:
+            return False
+        store.update_detail(
+            self.conn,
+            listing_id,
+            result.info,
+            photo_url=result.photo_url,
+            html=result.html,
+        )
+        log.info("on-demand detail read for %s", listing_id)
+        return True
+
+    async def _car_callback(self, query, watch: str, listing_id: str) -> None:
+        """`cc:<watch>:<listing_id>` - everything the watcher stored about one car.
+
+        Opening a car is the moment it can become a real record: if nobody has
+        read its detail page yet, this tap is its one chance.
+        """
+        scope = self._car_scope(watch)
+        detail = market.car_detail(self.conn, listing_id, watch=scope)
+        if detail is None:
+            await query.answer("That listing is gone.")
+            return
+        if detail.get("posted_at") and detail.get("miles"):
+            text, markup = cards.car_card(detail, scope)
+            await self._edit_market(query, text, markup)
+            return
+        await query.answer("Reading this car's page\u2026")
+        if await self._enrich_listing(listing_id):
+            detail = market.car_detail(self.conn, listing_id, watch=scope) or detail
+        text, markup = cards.car_card(detail, scope)
+        await self._render_market(query, text, markup)
 
     @staticmethod
     def _car_scope(watch: str | None) -> str | None:
@@ -200,16 +275,6 @@ class Bridge:
         band, index = market.parse_car_token(token)
         data = market.page_data(self.conn, "car", watch=scope, band=band, index=index)
         text, markup = cards.car_list_card(data)
-        await self._edit_market(query, text, markup)
-
-    async def _car_callback(self, query, watch: str, listing_id: str) -> None:
-        """`cc:<watch>:<listing_id>` - everything the watcher stored about one car."""
-        scope = self._car_scope(watch)
-        detail = market.car_detail(self.conn, listing_id, watch=scope)
-        if detail is None:
-            await query.answer("That listing is gone.")
-            return
-        text, markup = cards.car_card(detail, scope)
         await self._edit_market(query, text, markup)
 
     async def _show_market_chooser(self, query) -> None:

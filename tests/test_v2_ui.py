@@ -1,12 +1,16 @@
 """US-007R M4: urlseed parsing, settings, cards, PTB wiring smoke test."""
 
 import asyncio
+import gzip
+from pathlib import Path
 
 import pytest
 
-from mcraigs.v2 import cards, store, urlseed, watches
+from mcraigs.v2 import cards, scraper, store, urlseed, watches
 from mcraigs.v2 import settings as settings_mod
 from mcraigs.v2.telegram_ui import Bridge, market_target
+
+FIXTURES = Path(__file__).parent / "fixtures"
 
 
 def test_urlseed_strips_budget_params_keeps_the_rest():
@@ -396,13 +400,14 @@ class _Query:
         self.answers.append(args[0] if args else "")
 
 
-def _seed_hit(conn, listing_id, title, price, miles, year, watch_name):
+def _seed_hit(conn, listing_id, title, price, miles, year, watch_name, posted_at=None):
     now = store.utcnow_iso()
     conn.execute(
         "INSERT INTO listings (listing_id, first_seen, last_seen, title, price,"
-        " miles, location, url, year, raw_json) VALUES (?,?,?,?,?,?,?,?,?,?)",
+        " miles, location, url, year, posted_at, raw_json)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
         (listing_id, now, now, title, price, miles, "austin",
-         f"https://x.test/{listing_id}", year, "{}"),
+         f"https://x.test/{listing_id}", year, posted_at, "{}"),
     )
     conn.execute(
         "INSERT INTO watch_hits (listing_id, watch_name, first_hit_at, last_hit_at)"
@@ -416,7 +421,8 @@ def test_car_callbacks_render_the_list_then_the_car(tmp_path):
     s = settings_mod.load_settings(write_settings(tmp_path, MINIMAL))
     conn = store.connect(tmp_path / "cars.db")
     watches.upsert_watch(conn, "civic", "https://x.test/s?query=civic", 12000, 140000)
-    _seed_hit(conn, "c1", "2012 Honda Civic LX", 5000, 100000, 2012, "civic")
+    _seed_hit(conn, "c1", "2012 Honda Civic LX", 5000, 100000, 2012, "civic",
+              posted_at=store.utcnow_iso())
     bridge = Bridge(s, conn)
 
     listing = _Query()
@@ -441,3 +447,93 @@ def test_car_callbacks_render_the_list_then_the_car(tmp_path):
     dropped = _Query()
     asyncio.run(bridge._cars_callback(dropped, "no-such-watch", None))
     assert dropped.answers and "dropped" in dropped.answers[0]
+
+
+def _bridge_with_a_bare_car(tmp_path):
+    s = settings_mod.load_settings(write_settings(tmp_path, MINIMAL))
+    conn = store.connect(tmp_path / "cars.db")
+    watches.upsert_watch(conn, "civic", "https://x.test/s?query=civic", 12000, 140000)
+    _seed_hit(conn, "c1", "2012 Honda Civic LX", 5000, None, None, "civic")
+    return Bridge(s, conn), conn
+
+
+def test_opening_a_bare_car_reads_its_page_once(tmp_path, monkeypatch):
+    bridge, conn = _bridge_with_a_bare_car(tmp_path)
+    html = (FIXTURES / "detail_page.html").read_text()
+    calls = []
+
+    async def fake_enrich_one(client, listing_id, url, **kwargs):
+        calls.append(listing_id)
+        return scraper.DetailResult(
+            listing_id=listing_id,
+            info=scraper.parse_detail_page(html),
+            photo_url=None,
+            html=html,
+        )
+
+    monkeypatch.setattr(scraper, "enrich_one", fake_enrich_one)
+
+    opened = _Query()
+    asyncio.run(bridge._car_callback(opened, "civic", "c1"))
+    assert opened.answers and "Reading" in opened.answers[0]  # toast, then the card
+    assert "179,628 mi" in opened.text  # the odometer the page carried
+    assert calls == ["c1"]
+
+    second = _Query()
+    asyncio.run(bridge._car_callback(second, "civic", "c1"))
+    assert calls == ["c1"]  # it has facts now: never read twice
+    assert "179,628 mi" in second.text
+    assert second.answers == [""]  # a complete car needs no toast
+
+
+def test_a_stored_page_is_reparsed_instead_of_refetched(tmp_path, monkeypatch):
+    bridge, conn = _bridge_with_a_bare_car(tmp_path)
+    html = (FIXTURES / "detail_page.html").read_text()
+    conn.execute(
+        "UPDATE listings SET detail_gz = ? WHERE listing_id = 'c1'",
+        (gzip.compress(html.encode("utf-8")),),
+    )
+    conn.commit()
+
+    async def refuse(*args, **kwargs):
+        raise AssertionError("a stored page must never be fetched again")
+
+    monkeypatch.setattr(scraper, "enrich_one", refuse)
+    assert asyncio.run(bridge._enrich_listing("c1")) is True
+    row = store.get_listing(conn, "c1")
+    assert row["miles"] == 179628 and row["posted_at"] and row["attrs"]
+
+
+def test_a_failed_read_still_renders_the_car(tmp_path, monkeypatch):
+    bridge, _ = _bridge_with_a_bare_car(tmp_path)
+
+    async def unavailable(*args, **kwargs):
+        return None  # Craigslist said no; the card must still open
+
+    monkeypatch.setattr(scraper, "enrich_one", unavailable)
+    query = _Query()
+    asyncio.run(bridge._car_callback(query, "civic", "c1"))
+    assert "listed unknown" in query.text and "miles  unknown" in query.text
+    assert "\U0001f517 Open" not in query.text  # buttons, not text
+    assert query.markup is not None
+
+
+def test_two_taps_in_the_same_breath_do_not_burst_requests(tmp_path, monkeypatch):
+    bridge, conn = _bridge_with_a_bare_car(tmp_path)
+    _seed_hit(conn, "c2", "2013 Honda Civic EX", 6000, None, None, "civic")
+    html = (FIXTURES / "detail_page.html").read_text()
+    calls = []
+
+    async def fake_enrich_one(client, listing_id, url, **kwargs):
+        calls.append(listing_id)
+        return scraper.DetailResult(
+            listing_id=listing_id,
+            info=scraper.parse_detail_page(html),
+            photo_url=None,
+            html=html,
+        )
+
+    monkeypatch.setattr(scraper, "enrich_one", fake_enrich_one)
+    assert asyncio.run(bridge._enrich_listing("c1")) is True
+    assert asyncio.run(bridge._enrich_listing("c2")) is False  # throttled
+    assert calls == ["c1"]

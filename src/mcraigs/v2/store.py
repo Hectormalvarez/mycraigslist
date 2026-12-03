@@ -395,6 +395,26 @@ def update_detail(
     conn.commit()
 
 
+def get_detail_html(conn: sqlite3.Connection, listing_id: str) -> str | None:
+    """The stored detail page for one listing, if we ever captured it.
+
+    Lets a better parser (or an on-demand page render) re-read evidence we
+    already paid for instead of asking Craigslist for it twice.
+    """
+    row = conn.execute(
+        "SELECT detail_gz, detail_html FROM listings WHERE listing_id = ?",
+        (listing_id,),
+    ).fetchone()
+    if row is None:
+        return None
+    if row["detail_gz"]:
+        try:
+            return gzip.decompress(row["detail_gz"]).decode("utf-8", "replace")
+        except (OSError, EOFError):
+            return None
+    return row["detail_html"]
+
+
 def get_listing(conn: sqlite3.Connection, listing_id: str) -> dict | None:
     row = conn.execute(
         "SELECT listing_id, title, price, miles, location, url, year, seller_type,"

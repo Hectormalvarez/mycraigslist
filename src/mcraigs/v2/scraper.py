@@ -52,10 +52,10 @@ def content_hash(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def make_client() -> httpx.AsyncClient:
+def make_client(timeout: float = 30.0) -> httpx.AsyncClient:
     return httpx.AsyncClient(
         headers={"User-Agent": BROWSER_UA},
-        timeout=httpx.Timeout(30.0),
+        timeout=httpx.Timeout(timeout),
         follow_redirects=True,
     )
 
@@ -180,6 +180,36 @@ async def ensure_details(
             )
         )
     return results
+
+
+async def enrich_one(
+    client: httpx.AsyncClient | None,
+    listing_id: str,
+    url: str,
+    *,
+    fetch_fn=fetch,
+) -> DetailResult | None:
+    """One detail read, for a car the owner just opened.
+
+    The poll loop only enriches listings it is about to alert on, so rows that
+    entered the store any other way stay bare - 286 of them on the live box.
+    This reads one of those on demand, at the moment someone actually cares.
+
+    Interactive, so it is deliberately light: a single retry, and None instead
+    of an exception when the page cannot be read. A car page must always
+    render, with its unknowns intact, rather than fail because Craigslist was
+    busy.
+    """
+    try:
+        fetched = await fetch_fn(client, url, max_attempts=2, base_delay=1.0)
+    except FetchError:
+        return None
+    return DetailResult(
+        listing_id=listing_id,
+        info=parse_detail_page(fetched.html),
+        photo_url=extract_photo_url(fetched.html),
+        html=fetched.html,
+    )
 
 
 def next_wait_seconds(rng: random.Random) -> float:

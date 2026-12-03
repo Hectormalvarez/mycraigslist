@@ -1,6 +1,7 @@
 """US-007R M3: async scraper — retries, photos, guard caps, cadence math, canary."""
 
 import asyncio
+from pathlib import Path
 import random
 
 import httpx
@@ -164,3 +165,51 @@ def test_zero_result_canary_fires_once(tmp_path):
     )
     assert watches.should_fire_zero_canary(conn, "civic", 0) is False  # deduped
     assert watches.should_fire_zero_canary(conn, "civic", 5) is False  # nonzero: nothing
+
+
+# ---- on-demand detail reads: one car, at the moment it is opened -----------
+
+DETAIL_FIXTURE = (Path(__file__).parent / "fixtures" / "detail_page.html").read_text()
+
+
+def test_enrich_one_returns_the_facts_and_the_page():
+    async def handler(request):
+        return httpx.Response(200, text=DETAIL_FIXTURE)
+
+    async def run():
+        async with client_with(handler) as client:
+            calls = []
+
+            async def counting_fetch(client, url, **kwargs):
+                calls.append(url)
+                return await scraper.fetch(client, url, **kwargs)
+
+            result = await scraper.enrich_one(
+                client, "lid", "https://x.test/view/d/a/lid", fetch_fn=counting_fetch
+            )
+            return result, calls
+
+    result, calls = asyncio.run(run())
+    assert result is not None and result.listing_id == "lid"
+    assert result.info.miles == 179628 and result.info.posted_at
+    assert result.html and calls == ["https://x.test/view/d/a/lid"]
+
+
+def test_enrich_one_returns_none_instead_of_raising():
+    async def handler(request):
+        return httpx.Response(403)
+
+    async def run():
+        async def no_sleep(_delay):
+            return None
+
+        async def fetch_now(client, url, **kwargs):
+            return await scraper.fetch(client, url, sleep=no_sleep, **kwargs)
+
+        async with client_with(handler) as client:
+            return await scraper.enrich_one(
+                client, "lid", "https://x.test/view/d/a/lid", fetch_fn=fetch_now
+            )
+
+    # A car page must still render when Craigslist refuses the read.
+    assert asyncio.run(run()) is None
