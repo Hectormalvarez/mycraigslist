@@ -481,3 +481,38 @@ def test_header_escapes_a_search_query_that_looks_like_html(conn):
     assert "&amp;" in text
     assert "&" not in text.replace("&amp;", "")
 
+
+def test_scoped_nav_callbacks_carry_the_watch(conn):
+    add(conn, "c1", "2012 Honda Civic", 6000, year=2012, miles=100000)
+    watch(conn, "civic", 12000)
+    hit(conn, "c1", "civic")
+
+    for page in cards.MARKET_PAGES:
+        _, markup = cards.market_card(
+            page, market.page_data(conn, page, now=NOW, watch="civic")
+        )
+        callbacks = [
+            button["callback_data"]
+            for row in markup["inline_keyboard"]
+            for button in row
+            if "callback_data" in button
+        ]
+        assert callbacks and all(cb.startswith("mk:civic:") for cb in callbacks)
+        assert all(len(cb.encode("utf-8")) <= 64 for cb in callbacks)
+
+
+def test_nav_callbacks_fit_even_for_a_long_watch_name(conn):
+    name = "a" * 40
+    add(conn, "c1", "2012 Honda Civic", 6000, year=2012, miles=100000)
+    watch(conn, name, 12000)
+    hit(conn, "c1", name)
+
+    for page in cards.MARKET_PAGES:
+        _, markup = cards.market_card(
+            page, market.page_data(conn, page, now=NOW, watch=name)
+        )
+        for row in markup["inline_keyboard"]:
+            for button in row:
+                data = button.get("callback_data")
+                assert data is None or len(data.encode("utf-8")) <= 64
+

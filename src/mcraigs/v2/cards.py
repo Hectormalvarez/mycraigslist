@@ -270,19 +270,21 @@ def _bar(count: int, top: int, width: int = 10) -> str:
     return "\u2588" * filled + "\u2591" * (width - filled)
 
 
-def _nav(page: str) -> dict:
+def _nav(page: str, watch: str | None = None) -> dict:
+    """◀ title ▶ row; the watch rides along so a page tap stays in its scope."""
     index = MARKET_PAGES.index(page)
     previous = MARKET_PAGES[(index - 1) % len(MARKET_PAGES)]
     following = MARKET_PAGES[(index + 1) % len(MARKET_PAGES)]
+    prefix = f"mk:{watch}" if watch else "mk"
     return {
         "inline_keyboard": [
             [
-                {"text": "\u25c0", "callback_data": f"mk:{previous}"},
+                {"text": "\u25c0", "callback_data": f"{prefix}:{previous}"},
                 {
                     "text": f"{index + 1}/{len(MARKET_PAGES)} \u00b7 {MARKET_TITLES[page]}",
-                    "callback_data": "mk:overview",
+                    "callback_data": f"{prefix}:overview",
                 },
-                {"text": "\u25b6", "callback_data": f"mk:{following}"},
+                {"text": "\u25b6", "callback_data": f"{prefix}:{following}"},
             ]
         ]
     }
@@ -322,7 +324,7 @@ def market_overview(data: dict) -> tuple[str, dict]:
         f"flags {health['flagged']} \u00b7 tracked {cohort.tracked}",
     ]
     text = _header("overview", data) + "\n<pre>" + "\n".join(lines) + "</pre>"
-    return text, _nav("overview")
+    return text, _nav("overview", cohort.watch_name)
 
 
 def market_price(data: dict) -> tuple[str, dict]:
@@ -336,7 +338,7 @@ def market_price(data: dict) -> tuple[str, dict]:
         lines.append(f"miles med {summary['miles_median']:,}")
     lines.append(f"miles known {summary['miles_n']}/{summary['n']}")
     text = _header("price", data) + "\n<pre>" + "\n".join(lines) + "</pre>"
-    return text, _nav("price")
+    return text, _nav("price", data["cohort"].watch_name)
 
 
 def market_years(data: dict) -> tuple[str, dict]:
@@ -350,7 +352,7 @@ def market_years(data: dict) -> tuple[str, dict]:
     if profile["folded"]:
         lines.append(f"+{profile['folded']} thin years")
     text = _header("years", data) + "\n<pre>" + "\n".join(lines) + "</pre>"
-    return text, _nav("years")
+    return text, _nav("years", data["cohort"].watch_name)
 
 
 def market_empty(data: dict) -> tuple[str, dict]:
@@ -359,7 +361,7 @@ def market_empty(data: dict) -> tuple[str, dict]:
         "\U0001f4ca Not enough data yet\n"
         f"{cohort.active} active, {cohort.in_budget} in budget.\n"
         "Paste a search URL and let a few polls run.",
-        _nav("overview"),
+        _nav("overview", cohort.watch_name),
     )
 
 
@@ -379,7 +381,7 @@ def market_makes(data: dict) -> tuple[str, dict]:
         models = ", ".join(f"{name} {n}" for name, n in leader["top_models"])
         lines += ["", f"{leader['make'][:12]}: {models}"[:34]]
     text = _header("makes", data) + "\n<pre>" + "\n".join(lines) + "</pre>"
-    return text, _nav("makes")
+    return text, _nav("makes", data["cohort"].watch_name)
 
 
 def market_age(data: dict) -> tuple[str, dict]:
@@ -398,7 +400,7 @@ def market_age(data: dict) -> tuple[str, dict]:
     if age["posted"] < age["coverage"]:
         lines.append("first-seen fills gaps")
     text = _header("age", data) + "\n<pre>" + "\n".join(lines) + "</pre>"
-    return text, _nav("age")
+    return text, _nav("age", data["cohort"].watch_name)
 
 
 def market_value(data: dict) -> tuple[str, dict]:
@@ -407,7 +409,7 @@ def market_value(data: dict) -> tuple[str, dict]:
         return (
             _header("value", data)
             + "\n<pre>No car is far enough under\nits comparables to call it\na value. Thin comps are\nsuppressed, not guessed.</pre>",
-            _nav("value"),
+            _nav("value", data["cohort"].watch_name),
         )
     lines: list[str] = []
     links: list[dict] = []
@@ -423,7 +425,7 @@ def market_value(data: dict) -> tuple[str, dict]:
             {"text": str(index), "url": pick.get("url") or "https://craigslist.org"}
         )
     text = _header("value", data) + "\n<pre>" + "\n".join(lines) + "</pre>"
-    markup = _nav("value")
+    markup = _nav("value", data["cohort"].watch_name)
     markup["inline_keyboard"].append(links[:8])
     return text, markup
 
