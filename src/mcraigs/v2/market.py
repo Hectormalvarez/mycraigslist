@@ -70,6 +70,7 @@ class Cohort:
     duplicates: int
     max_price: int | None
     max_miles: int | None
+    watch_name: str | None = None  # scope: one watch's search, or None for all
 
 
 def parse_ts(value: str | None) -> datetime | None:
@@ -126,33 +127,65 @@ def active_caps(conn) -> tuple[int | None, int | None]:
     return (max(prices) if prices else None, max(miles) if miles else None)
 
 
+def _watch_caps(conn, name: str) -> tuple[int | None, int | None]:
+    """One watch's own limits - a paused watch still has a budget to analyse."""
+    row = conn.execute(
+        "SELECT max_price, max_miles FROM watches WHERE name = ?", (name,)
+    ).fetchone()
+    return (row[0], row[1]) if row else (None, None)
+
+
 def load_cohort(
     conn,
     max_price: int | None = None,
     max_miles: int | None = None,
     now: datetime | None = None,
     active_hours: int = ACTIVE_HOURS,
+    watch: str | None = None,
 ) -> Cohort:
-    """Tracked -> active -> in budget -> deduped, counting every drop-out."""
-    now = now or datetime.now(timezone.utc)
-    if max_price is None and max_miles is None:
-        max_price, max_miles = active_caps(conn)
+    """Tracked -> active -> in budget -> deduped, counting every drop-out.
 
-    rows = [
-        dict(row)
-        for row in conn.execute(
-            "SELECT listing_id, title, price, miles, year, posted_at, first_seen,"
-            " last_seen, url, seller_type, title_status, category, removed_at"
-            " FROM listings"
-        )
-    ]
+    With `watch`, the ladder runs over the rows that search returned and that
+    watch's own limits, so "the pool right now" means the market this search
+    sees rather than every listing any watch ever stored. Recency is then the
+    hit clock (`watch_hits.last_hit_at`) - when this search last returned the
+    car - not `last_seen`, which every other watch's poll also refreshes.
+    """
+    now = now or datetime.now(timezone.utc)
+    if watch is None:
+        if max_price is None and max_miles is None:
+            max_price, max_miles = active_caps(conn)
+        rows = [
+            dict(row)
+            for row in conn.execute(
+                "SELECT listing_id, title, price, miles, year, posted_at, first_seen,"
+                " last_seen, url, seller_type, title_status, category, removed_at"
+                " FROM listings"
+            )
+        ]
+        clock = "last_seen"
+    else:
+        if max_price is None and max_miles is None:
+            max_price, max_miles = _watch_caps(conn, watch)
+        rows = [
+            dict(row)
+            for row in conn.execute(
+                "SELECT l.listing_id, l.title, l.price, l.miles, l.year, l.posted_at,"
+                " l.first_seen, l.last_seen, l.url, l.seller_type, l.title_status,"
+                " l.category, l.removed_at, h.last_hit_at"
+                " FROM watch_hits h JOIN listings l ON l.listing_id = h.listing_id"
+                " WHERE h.watch_name = ?",
+                (watch,),
+            )
+        ]
+        clock = "last_hit_at"
     tracked = len(rows)
 
     active_rows = [
         row
         for row in rows
         if row["removed_at"] is None
-        and (hours_since(row["last_seen"], now) or 0) <= active_hours
+        and (hours_since(row[clock], now) or 0) <= active_hours
     ]
 
     def in_budget(row: dict) -> bool:
@@ -168,9 +201,10 @@ def load_cohort(
     budget_rows = [row for row in active_rows if in_budget(row)]
 
     seen: dict[tuple, dict] = {}
-    for row in sorted(budget_rows, key=lambda r: r["last_seen"] or ""):
+    for row in sorted(budget_rows, key=lambda r: r[clock] or ""):
         norm = re.sub(r"[^a-z0-9]", "", (row["title"] or "").lower())[:DUP_TITLE_CHARS]
-        seen[(norm, row["price"])] = row  # later last_seen wins
+        seen[(norm, row["price"])] = row  # later hit wins
+
     unique_rows = list(seen.values())
 
     return Cohort(
@@ -183,6 +217,7 @@ def load_cohort(
         duplicates=len(budget_rows) - len(unique_rows),
         max_price=max_price,
         max_miles=max_miles,
+        watch_name=watch,
     )
 
 

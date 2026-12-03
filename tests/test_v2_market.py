@@ -58,6 +58,33 @@ def conn(tmp_path):
     return store.connect(tmp_path / "cars.db")
 
 
+def watch(conn, name, max_price=None, max_miles=None, paused=False):
+    conn.execute(
+        "INSERT OR REPLACE INTO watches"
+        " (name, url, max_price, max_miles, paused, created_at)"
+        " VALUES (?,?,?,?,?,?)",
+        (
+            name,
+            f"https://x.test/search/cta?query={name}",
+            max_price,
+            max_miles,
+            int(paused),
+            ts(24),
+        ),
+    )
+    conn.commit()
+
+
+def hit(conn, listing_id, watch_name, hours_ago=1):
+    when = ts(hours_ago)
+    conn.execute(
+        "INSERT OR REPLACE INTO watch_hits"
+        " (listing_id, watch_name, first_hit_at, last_hit_at) VALUES (?,?,?,?)",
+        (listing_id, watch_name, when, when),
+    )
+    conn.commit()
+
+
 def fleet(conn):
     """A small, predictable market: five Civics across years, plus noise."""
     add(conn, "c1", "2012 Honda Civic LX", 6000, miles=120000, year=2012)
@@ -111,6 +138,88 @@ def test_mileage_ceiling_excludes_only_when_known(conn):
     cohort = market.load_cohort(conn, max_price=12000, max_miles=140000, now=NOW)
     ids = {row["listing_id"] for row in cohort.rows}
     assert ids == {"unknown"}
+
+
+# ---- watch-scoped cohort -------------------------------------------------
+
+
+def test_scoped_cohort_counts_only_the_rows_that_search_saw(conn):
+    fleet(conn)
+    watch(conn, "civic", 12000, 140000)
+    watch(conn, "trucks", 20000, 200000)
+    for listing_id in ("c1", "c2", "c3", "c4", "c5", "c6", "dup", "bait", "rich"):
+        hit(conn, listing_id, "civic")
+    hit(conn, "stale", "civic", hours_ago=100)  # this search stopped returning it
+    hit(conn, "gone", "civic")
+    hit(conn, "f1", "trucks")
+
+    cohort = market.load_cohort(conn, now=NOW, watch="civic")
+    assert cohort.watch_name == "civic"
+    assert "f1" not in {row["listing_id"] for row in cohort.rows}
+    assert cohort.tracked == 11  # everything this search ever returned
+    assert cohort.active == 9  # 'stale' aged out, 'gone' was removed
+    assert cohort.in_budget == 7  # 'rich' over cap, 'bait' under the floor
+    assert cohort.unique == 6  # c1 and 'dup' are the same car+price
+
+
+def test_scoped_cohort_uses_the_hit_clock_not_the_poll_clock(conn):
+    add(conn, "elsewhere", "2012 Honda Civic", 6000, year=2012, last_seen=ts(1))
+    add(conn, "here", "2013 Honda Civic", 7000, year=2013, last_seen=ts(100))
+    watch(conn, "civic", 12000, None)
+    hit(conn, "elsewhere", "civic", hours_ago=100)  # fresh elsewhere, not here
+    hit(conn, "here", "civic", hours_ago=2)  # stale everywhere else, fresh here
+
+    cohort = market.load_cohort(conn, now=NOW, watch="civic")
+    assert {row["listing_id"] for row in cohort.rows} == {"here"}
+
+
+def test_scoped_cohort_uses_that_watch_budget_not_the_union(conn):
+    fleet(conn)
+    watch(conn, "civic", 8000, None)
+    watch(conn, "trucks", 40000, None)
+    for listing_id in ("c1", "c3", "c5", "rich"):
+        hit(conn, listing_id, "civic")
+
+    cohort = market.load_cohort(conn, now=NOW, watch="civic")
+    assert cohort.max_price == 8000  # not the widest watch's 40000
+    assert {row["listing_id"] for row in cohort.rows} == {"c1", "c5"}
+
+
+def test_a_paused_watch_is_still_analysable(conn):
+    """Pausing stops polling, not analysis: the market stays readable."""
+    add(conn, "c1", "2012 Honda Civic", 6000, year=2012, miles=100000)
+    watch(conn, "civic", 12000, None, paused=True)
+    hit(conn, "c1", "civic")
+
+    cohort = market.load_cohort(conn, now=NOW, watch="civic")
+    assert cohort.unique == 1 and cohort.max_price == 12000
+
+
+def test_scoped_dedupe_keeps_the_most_recent_hit(conn):
+    add(conn, "c1", "2012 Honda Civic LX", 6000, year=2012, last_seen=ts(4))
+    add(conn, "dup", "2012 Honda Civic LX", 6000, year=2012, last_seen=ts(3))
+    watch(conn, "civic", 12000, None)
+    hit(conn, "c1", "civic", hours_ago=5)
+    hit(conn, "dup", "civic", hours_ago=1)
+
+    cohort = market.load_cohort(conn, now=NOW, watch="civic")
+    assert [row["listing_id"] for row in cohort.rows] == ["dup"]
+
+
+def test_explicit_caps_still_win_over_the_watch(conn):
+    add(conn, "c1", "2012 Honda Civic", 6000, year=2012, miles=100000)
+    watch(conn, "civic", 12000, None)
+    hit(conn, "c1", "civic")
+
+    cohort = market.load_cohort(conn, max_price=7000, now=NOW, watch="civic")
+    assert cohort.max_price == 7000
+
+
+def test_unknown_watch_yields_an_empty_scope_not_an_error(conn):
+    fleet(conn)
+    cohort = market.load_cohort(conn, now=NOW, watch="dropped")
+    assert cohort.rows == [] and cohort.tracked == 0
+    assert cohort.watch_name == "dropped"
 
 
 # ---- primitives ----------------------------------------------------------
