@@ -6,6 +6,7 @@ edit. All rendering lives in cards.py (pure, tested). Owner-only by chat id.
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 
 from telegram import BotCommand, Update
@@ -39,6 +40,7 @@ class Bridge:
         self.on_watch_created = on_watch_created or (lambda watch: None)
         self.pending_setup: urlseed.Seed | None = None
         self.pending_rename_of: str | None = None
+        self.pending_input: tuple[str, str] | None = None  # (price|miles|area, watch)
         self.app: Application = (
             ApplicationBuilder()
             .token(settings.bot_token)
@@ -104,6 +106,11 @@ class Bridge:
             return
         text = (update.message.text or "").strip()
 
+        if self.pending_input is not None:
+            field, name = self.pending_input
+            await self._apply_custom(context, field, name, text)
+            return
+
         if self.pending_rename_of is not None:
             old = self.pending_rename_of
             self.pending_rename_of = None
@@ -144,6 +151,49 @@ class Bridge:
             log.exception("callback failed: %s", data)
             await query.answer("Something went wrong - try again.")
 
+    async def _apply_custom(
+        self, context: ContextTypes.DEFAULT_TYPE, field: str, name: str, text: str
+    ) -> None:
+        """Apply a typed custom value to the pending setup card, then re-render."""
+        seed = self.pending_setup
+        if seed is None or seed.suggested_name != name:
+            self.pending_input = None
+            await self._reply(context, "That card expired - paste the URL again.")
+            return
+        if field == "price":
+            value = urlseed.parse_price_input(text)
+            if value is None:
+                await self._reply(context, "Send a dollar amount, like 8500.")
+                return
+            seed = dataclasses.replace(seed, max_price=value)
+        elif field == "miles":
+            value = urlseed.parse_miles_input(text)
+            if value is None:
+                await self._reply(context, "Send a mileage, like 120k or 120000.")
+                return
+            seed = dataclasses.replace(seed, max_miles=value)
+        else:  # area
+            postal, radius = urlseed.parse_area_input(text)
+            if postal is None and radius is None:
+                await self._reply(context, "Send a 5-digit zip or a radius, like 40 mi.")
+                return
+            if postal is not None:
+                seed = dataclasses.replace(
+                    seed,
+                    postal=postal,
+                    url=urlseed.replace_params(seed.url, postal=postal),
+                )
+            else:
+                seed = dataclasses.replace(
+                    seed,
+                    radius_miles=radius,
+                    url=urlseed.replace_params(seed.url, radius=str(radius)),
+                )
+        self.pending_setup = seed
+        self.pending_input = None
+        card_text, markup = cards.setup_card(seed, seed.max_price, seed.max_miles)
+        await self._reply(context, card_text, markup)
+
     async def _setup_callback(self, query, parts: list[str]) -> None:
         # st:{name}:{price}:{miles}:{verb}[:{value}]
         _, name, price_raw, miles_raw, verb = parts[:5]
@@ -152,12 +202,47 @@ class Bridge:
         seed = self.pending_setup
 
         if verb in ("p", "m"):
-            value = cards._decode(parts[5])
             if seed is None or seed.suggested_name != name:
                 await query.answer("This card expired - paste the URL again.")
                 return
+            raw_value = parts[5]
+            if raw_value == "c":
+                self.pending_input = ("price" if verb == "p" else "miles", name)
+                await query.answer()
+                noun = (
+                    "max price in dollars (e.g. 8500)"
+                    if verb == "p"
+                    else "mileage ceiling (e.g. 120k)"
+                )
+                await query.message.reply_text(f"Send the {noun}.")
+                return
+            value = cards._decode(raw_value)
             price = value if verb == "p" else price
             miles = value if verb == "m" else miles
+            text, markup = cards.setup_card(seed, price, miles)
+            await query.edit_message_text(text, reply_markup=markup)
+            await query.answer()
+            return
+
+        if verb == "a":
+            if seed is None or seed.suggested_name != name:
+                await query.answer("This card expired - paste the URL again.")
+                return
+            raw_value = parts[5]
+            if raw_value == "c":
+                self.pending_input = ("area", name)
+                await query.answer()
+                await query.message.reply_text(
+                    "Send a 5-digit zip or a radius, like 40 mi."
+                )
+                return
+            radius = int(raw_value)
+            seed = dataclasses.replace(
+                seed,
+                radius_miles=radius,
+                url=urlseed.replace_params(seed.url, radius=str(radius)),
+            )
+            self.pending_setup = seed
             text, markup = cards.setup_card(seed, price, miles)
             await query.edit_message_text(text, reply_markup=markup)
             await query.answer()
@@ -205,10 +290,12 @@ class Bridge:
         elif action == "drop":
             watches.delete_watch(self.conn, name)
         elif action == "edit":
-            seed = urlseed.Seed(
-                url=watch.url,
-                query=name,
-                owner_only=False,
+            # Re-derive the seed from the stored URL so zip/radius light up too.
+            base = urlseed.find_seed(watch.url, set()) or urlseed.Seed(
+                url=watch.url, query=name, owner_only=False, suggested_name=watch.name
+            )
+            seed = dataclasses.replace(
+                base,
                 suggested_name=watch.name,
                 max_price=watch.max_price,
                 max_miles=watch.max_miles,

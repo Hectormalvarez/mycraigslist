@@ -58,6 +58,42 @@ def test_urlseed_picks_up_zip_radius_and_drops_the_fragment():
     assert "#" not in seed.url and "postal=78759" in seed.url  # fragment gone, area kept
 
 
+def test_setup_card_rows_end_with_custom_entries():
+    seed = urlseed.Seed(
+        url="https://x.test/s?postal=78759&radius=50",
+        query="civic",
+        owner_only=False,
+        suggested_name="civic",
+        postal="78759",
+        radius_miles=50,
+    )
+    text, markup = cards.setup_card(seed, 10000, 120000)
+    assert "78759" in text and "within 50 mi" in text
+    rows = markup["inline_keyboard"]
+    assert rows[0][-1]["callback_data"].endswith(":p:c")
+    assert rows[1][-1]["callback_data"].endswith(":m:c")
+    assert rows[2][-1]["callback_data"].endswith(":a:c")
+    assert any(
+        b["callback_data"].endswith(":a:50") and b["text"].startswith("\u2713")
+        for b in rows[2]
+    )
+
+
+def test_custom_input_parsers_and_url_rewrites():
+    assert urlseed.parse_price_input("$8,500") == 8500
+    assert urlseed.parse_price_input("cheap") is None
+    assert urlseed.parse_miles_input("120k") == 120000
+    assert urlseed.parse_miles_input("120,000 mi") == 120000
+    assert urlseed.parse_area_input("78759") == ("78759", None)
+    assert urlseed.parse_area_input("40 mi") == (None, 40)
+    assert urlseed.parse_area_input("??") == (None, None)
+
+    rewritten = urlseed.replace_params("https://x.test/s?query=a&radius=50", radius="40")
+    assert "radius=40" in rewritten
+    stripped = urlseed.replace_params("https://x.test/s?query=a&radius=50", radius=None)
+    assert "radius" not in stripped
+
+
 def write_settings(tmp_path, toml):
     path = tmp_path / "settings.toml"
     path.write_text(toml)

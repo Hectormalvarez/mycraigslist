@@ -14,6 +14,7 @@ from mcraigs.v2.urlseed import Seed
 
 PRICE_PRESETS = (8000, 10000, 12000, 15000)
 MILES_PRESETS = (100000, 120000, 150000)
+RADIUS_PRESETS = (25, 50, 100)
 NONE = "x"  # callback-data encoding for "no limit"
 
 
@@ -67,6 +68,7 @@ def setup_card(seed: Seed, max_price: int | None, max_miles: int | None) -> tupl
         }
         for p in PRICE_PRESETS
     ]
+    price_row.append({"text": "\u270f\ufe0f Other $", "callback_data": f"{prefix}:p:c"})
     miles_row = [
         {
             "text": ("\u2713 " if m == max_miles else "") + f"\U0001f6e3\ufe0f {_miles(m)}",
@@ -74,10 +76,20 @@ def setup_card(seed: Seed, max_price: int | None, max_miles: int | None) -> tupl
         }
         for m in MILES_PRESETS
     ]
+    miles_row.append({"text": "\u270f\ufe0f Other mi", "callback_data": f"{prefix}:m:c"})
+    area_row = [
+        {
+            "text": ("\u2713 " if seed.radius_miles == r else "") + f"r {r} mi",
+            "callback_data": f"{prefix}:a:{r}",
+        }
+        for r in RADIUS_PRESETS
+    ]
+    area_row.append({"text": "\u270f\ufe0f Area", "callback_data": f"{prefix}:a:c"})
     return text, {
         "inline_keyboard": [
             price_row,
             miles_row,
+            area_row,
             [
                 {"text": "\u2705 Start Watching", "callback_data": f"{prefix}:go"},
                 {"text": "\u270f\ufe0f Rename", "callback_data": f"{prefix}:rn"},

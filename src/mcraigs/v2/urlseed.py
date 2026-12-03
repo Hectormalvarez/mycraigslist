@@ -38,6 +38,45 @@ def slugify(text: str) -> str:
     return _SLUG_RE.sub("-", text.lower()).strip("-") or "watch"
 
 
+def replace_params(url: str, **updates: str | None) -> str:
+    """Set/replace query params on a seed URL; None removes a key."""
+    parsed = urlparse(url)
+    query = dict(parse_qsl(parsed.query, keep_blank_values=True))
+    for key, value in updates.items():
+        if value is None:
+            query.pop(key, None)
+        else:
+            query[key] = str(value)
+    return urlunparse(
+        parsed._replace(query=urlencode(list(query.items())), fragment="")
+    )
+
+
+def parse_price_input(text: str) -> int | None:
+    """'$8,500' -> 8500; anything without digits -> None."""
+    cleaned = re.sub(r"[^0-9]", "", text)
+    return int(cleaned) if cleaned else None
+
+
+def parse_miles_input(text: str) -> int | None:
+    """'120k' / '120,000' / '120000 mi' -> 120000; junk -> None."""
+    value = text.lower().strip()
+    multiplier = 1000 if value.rstrip("miles ").endswith("k") else 1
+    digits = re.sub(r"[^0-9]", "", value)
+    return int(digits) * multiplier if digits else None
+
+
+def parse_area_input(text: str) -> tuple[str | None, int | None]:
+    """'78759' -> (zip, None); '40' or '40 mi' -> (None, 40); junk -> (None, None)."""
+    value = text.strip()
+    if re.fullmatch(r"\d{5}", value):
+        return value, None
+    match = re.fullmatch(r"(\d{1,3})\s*(?:mi|miles)?", value, re.I)
+    if match:
+        return None, int(match.group(1))
+    return None, None
+
+
 def find_seed(text: str, existing_names: set[str]) -> Seed | None:
     """Parse a pasted URL into a Seed; None when the text holds no CR URL."""
     raw = extract_url(text)
