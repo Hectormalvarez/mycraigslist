@@ -14,7 +14,7 @@ import gzip
 import json
 import sqlite3
 from dataclasses import asdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from mcraigs.parser import DetailInfo, ListingRow
@@ -192,7 +192,8 @@ def upsert_listings(
                 miles = COALESCE(excluded.miles, listings.miles),
                 location = excluded.location,
                 category = COALESCE(excluded.category, listings.category),
-                raw_json = excluded.raw_json
+                raw_json = excluded.raw_json,
+                removed_at = NULL
             """,
             (
                 row.listing_id,
@@ -272,6 +273,26 @@ def record_watch_hits(
             new_hits.append(listing_id)
     conn.commit()
     return new_hits
+
+
+def clear_removed(conn: sqlite3.Connection, listing_ids: list[str]) -> int:
+    """A search returned these cars, so they are listed: drop any gone mark.
+
+    Posts get bumped and relisted, and a car we once saw 404 can come back. The
+    recovered mark is cleared here rather than at the next detail capture, so it
+    tracks what Craigslist says *now*.
+    """
+    if not listing_ids:
+        return 0
+    marks = ",".join("?" * len(listing_ids))
+    cursor = conn.execute(
+        f"UPDATE listings SET removed_at = NULL"  # noqa: S608 - placeholders only
+        f" WHERE removed_at IS NOT NULL AND listing_id IN ({marks})",
+        listing_ids,
+    )
+    conn.commit()
+    return cursor.rowcount
+
 
 
 def count_for_watch(conn: sqlite3.Connection, watch_name: str) -> int:
@@ -418,13 +439,73 @@ def get_detail_html(conn: sqlite3.Connection, listing_id: str) -> str | None:
 def get_listing(conn: sqlite3.Connection, listing_id: str) -> dict | None:
     row = conn.execute(
         "SELECT listing_id, title, price, miles, location, url, year, seller_type,"
-        " posted_at, updated_at, status, photo_url, first_seen, title_status, attrs"
+        " posted_at, updated_at, status, photo_url, first_seen, title_status, attrs,"
+        " removed_at"
         " FROM listings WHERE listing_id = ?",
         (listing_id,),
     ).fetchone()
     if row is None:
         return None
     return dict(row)
+
+
+def mark_removed(
+    conn: sqlite3.Connection, listing_id: str, when: str | None = None
+) -> bool:
+    """Flag a car as no longer listed; True only the first time.
+
+    Only ever written from a 404/410 on the listing's own URL: a car missing
+    from a results page proves nothing (it can leave the search window without
+    leaving Craigslist), so absence alone never sets this.
+    """
+    cursor = conn.execute(
+        "UPDATE listings SET removed_at = ?"
+        " WHERE listing_id = ? AND removed_at IS NULL",
+        (when or utcnow_iso(), listing_id),
+    )
+    conn.commit()
+    return cursor.rowcount == 1
+
+
+def shortlist_stale(
+    conn: sqlite3.Connection,
+    now: datetime | None = None,
+    older_than_hours: float = 3.0,
+    recheck_hours: float = 6.0,
+) -> list[dict]:
+    """Shortlisted cars that stopped appearing, due one verification fetch.
+
+    Scoped to the shortlist on purpose: those are the cars the owner triaged,
+    so a dead post among them is worth a message. The other 800 rows are noise
+    and cost requests for nothing.
+
+    `recheck_hours` throttles the confirmation itself - a car that is still
+    live but outside every search window would otherwise be fetched on every
+    single poll.
+    """
+    now = now or datetime.now(timezone.utc)
+    cutoff = (now - timedelta(hours=older_than_hours)).isoformat(timespec="seconds")
+    checked_cutoff = (now - timedelta(hours=recheck_hours)).isoformat(timespec="seconds")
+    rows = conn.execute(
+        "SELECT listing_id, title, price, url, last_seen FROM listings"
+        " WHERE status = ? AND removed_at IS NULL AND last_seen < ?"
+        " ORDER BY last_seen",
+        (STATUS_SHORTLISTED, cutoff),
+    ).fetchall()
+    due = []
+    for row in rows:
+        checked = get_meta(conn, f"gone:checked:{row['listing_id']}")
+        if checked is not None and checked > checked_cutoff:
+            continue
+        due.append(dict(row))
+    return due
+
+
+def note_gone_checked(
+    conn: sqlite3.Connection, listing_id: str, when: str | None = None
+) -> None:
+    """Remember when the shortlist last asked Craigslist about this car."""
+    set_meta(conn, f"gone:checked:{listing_id}", when or utcnow_iso())
 
 
 def prev_price(conn: sqlite3.Connection, listing_id: str) -> int | None:

@@ -26,6 +26,14 @@ BASELINE_ALERTS = 3  # newest-N feedback burst when a watch is created
 OUTBOX_INTERVAL = 20.0  # seconds between delivery attempts
 HASH_KEY = "hash:{name}"  # meta key holding each watch's last page hash
 
+# Shortlist watch: quiet cars get one confirmation fetch, not a verdict by
+# absence. Three hours covers the 15-minute daytime cadence and the hourly
+# night one, so a car still returned by a search is never a candidate.
+SHORTLIST_SILENT_HOURS = 3.0
+SHORTLIST_RECHECK_HOURS = 6.0  # still live last time: look again this often
+SHORTLIST_MAX_FETCHES = 5  # politeness cap per cycle (the shortlist is small)
+SHORTLIST_GAP_SECONDS = 2.0
+
 SendFn = Callable[..., Awaitable[None]]  # send(text=, markup=, photo_url=)
 
 
@@ -102,6 +110,15 @@ class WatchManager:
                     raise
                 except Exception:  # noqa: BLE001 - one bad cycle never kills the watch
                     log.exception("poll failed for %s; continuing", name)
+                else:
+                    # After the market comes the shortlist: same cycle, one
+                    # check at most per car, and never on a failed poll.
+                    try:
+                        await self.verify_shortlist()
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:  # noqa: BLE001
+                        log.exception("shortlist check failed; continuing")
             await asyncio.sleep(self.next_wait(self.rng))
 
     async def on_watch_created(self, watch: watches.Watch) -> None:
@@ -135,6 +152,9 @@ class WatchManager:
             store.record_watch_hits(
                 self.conn, [row.listing_id for row in rows], watch.name
             )
+            # An identical page still proves its cars are listed: a shortlisted
+            # car marked gone that turns up here was relisted, not deleted.
+            store.clear_removed(self.conn, [row.listing_id for row in rows])
             watches.record_health(
                 self.conn, watch.name, ok=True, result_count=0, note="unchanged"
             )
@@ -261,6 +281,56 @@ class WatchManager:
 
     def _queue_raw(self, key: str, text: str) -> None:
         outbox.queue_alert(self.conn, key, "telegram", json.dumps({"text": text}))
+
+    # ---- shortlist watch -------------------------------------------------
+
+    async def verify_shortlist(self) -> int:
+        """Confirm shortlisted cars that stopped appearing; alert the gone ones.
+
+        Craigslist retires a post by turning its URL into a 404 - the only
+        signal a search edit, a quiet page or a failed poll cannot produce.
+        So the verdict is a fetch, never a comparison: a shortlisted car can
+        drop out of every search and still be for sale.
+        """
+        due = store.shortlist_stale(
+            self.conn,
+            older_than_hours=SHORTLIST_SILENT_HOURS,
+            recheck_hours=SHORTLIST_RECHECK_HOURS,
+        )
+        if not due:
+            return 0
+        client = self._client or scraper.make_client()
+        gone = 0
+        for index, listing in enumerate(due[:SHORTLIST_MAX_FETCHES]):
+            if index:
+                await asyncio.sleep(SHORTLIST_GAP_SECONDS)
+            try:
+                await self.fetch_fn(client, listing["url"])
+            except scraper.FetchError as exc:
+                if exc.status in scraper.PERMANENT_ERRORS:
+                    if store.mark_removed(self.conn, listing["listing_id"]):
+                        self._queue_gone(listing)
+                        gone += 1
+                else:
+                    log.info(
+                        "shortlist check for %s inconclusive: %s",
+                        listing["listing_id"],
+                        exc,
+                    )
+            # Throttle either way: a car that is still live (or a fetch that
+            # failed) must not be re-asked on every poll.
+            store.note_gone_checked(self.conn, listing["listing_id"])
+        return gone
+
+    def _queue_gone(self, listing: dict) -> None:  # noqa: ANN001
+        """The one message the shortlist earns: a saved car is not for sale."""
+        text, markup = cards.gone_card(listing)
+        outbox.queue_alert(
+            self.conn,
+            f"gone:{listing['listing_id']}",
+            "telegram",
+            json.dumps({"text": text, "markup": markup}),
+        )
 
     # ---- outbox delivery -------------------------------------------------
 

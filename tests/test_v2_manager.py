@@ -1,6 +1,7 @@
 """US-007R M5: watch manager — baseline, alerts, drops, canary, outbox, pausing."""
 
 import asyncio
+from datetime import datetime, timedelta, timezone
 
 from mcraigs.parser import ListingRow
 from mcraigs.v2 import manager as manager_mod
@@ -34,9 +35,12 @@ class FakeFetch:
     def __init__(self) -> None:
         self.pages: dict[str, str] = {}
         self.calls: dict[str, int] = {}
+        self.gone: set[str] = set()  # URLs Craigslist retires: 404/410
 
     async def __call__(self, client, url: str, **kwargs):
         self.calls[url] = self.calls.get(url, 0) + 1
+        if url in self.gone:
+            raise scraper.FetchError("410 gone", status=410)
         html = self.pages[url]
         return scraper.FetchResult(
             url=url,
@@ -284,3 +288,117 @@ def test_an_unchanged_poll_still_refreshes_the_hit_clock(tmp_path):
         assert stamps != {older}  # every hit was refreshed by the quiet poll
 
     asyncio.run(run())
+
+
+# ---- shortlist: the one surface that earns a gone notice -------------------
+
+def listing_url(lid: str = "S1") -> str:
+    return f"https://x.test/view/d/a/{lid}"
+
+
+def shortlisted(conn, lid="S1", hours_ago=4.0, price=4700):
+    """A saved car whose last hit is old enough to be a gone candidate."""
+    seen = (datetime.now(timezone.utc) - timedelta(hours=hours_ago)).isoformat(
+        timespec="seconds"
+    )
+    conn.execute(
+        "INSERT INTO listings (listing_id, first_seen, last_seen, title, price,"
+        " url, raw_json, status) VALUES (?, ?, ?, ?, ?, ?, '{}', ?)",
+        (lid, seen, seen, f"1998 car {lid}", price, listing_url(lid),
+         store.STATUS_SHORTLISTED),
+    )
+    conn.commit()
+
+
+def test_a_shortlisted_car_that_404s_is_marked_gone_and_alerted_once(tmp_path):
+    conn, fake, rec, mgr = setup(tmp_path)
+    shortlisted(conn, "S1")
+    fake.gone.add(listing_url("S1"))
+
+    async def run():
+        assert await mgr.verify_shortlist() == 1
+        assert store.get_listing(conn, "S1")["removed_at"] is not None
+        await mgr.deliver_pending()
+        assert len(rec.sent) == 1
+        assert "No longer listed" in rec.sent[0]["text"]
+        assert "1998 car S1" in rec.sent[0]["text"]
+
+        # Second cycle: already known gone - no second message, no second fetch.
+        assert await mgr.verify_shortlist() == 0
+        await mgr.deliver_pending()
+        assert len(rec.sent) == 1
+        assert fake.calls[listing_url("S1")] == 1
+
+    asyncio.run(run())
+
+
+def test_a_live_car_is_left_alone_and_not_rechecked_for_six_hours(tmp_path):
+    conn, fake, rec, mgr = setup(tmp_path)
+    shortlisted(conn, "S1")
+    fake.pages[listing_url("S1")] = detail_html(90000)
+
+    async def run():
+        assert await mgr.verify_shortlist() == 0  # 200: still for sale
+        assert store.get_listing(conn, "S1")["removed_at"] is None
+        assert fake.calls[listing_url("S1")] == 1
+        assert await mgr.verify_shortlist() == 0  # throttled, not re-asked
+        assert fake.calls[listing_url("S1")] == 1
+        assert rec.sent == []  # a live car is not news
+
+    asyncio.run(run())
+
+
+def test_a_rate_limited_check_makes_no_verdict(tmp_path):
+    conn, fake, rec, mgr = setup(tmp_path)
+    shortlisted(conn, "S1")
+
+    async def boom(client, url, **kwargs):
+        raise scraper.FetchError("429 too many requests", status=429)
+
+    mgr.fetch_fn = boom
+
+    async def run():
+        assert await mgr.verify_shortlist() == 0
+        assert store.get_listing(conn, "S1")["removed_at"] is None  # no verdict
+        assert rec.sent == []
+
+    asyncio.run(run())
+
+
+def test_a_car_a_search_still_returns_is_never_a_candidate(tmp_path):
+    conn, fake, rec, mgr = setup(tmp_path)
+    watch = new_watch(conn)
+    six_cars(fake)
+
+    async def run():
+        await mgr.poll_once(watch, baseline=True)
+        conn.execute(
+            "UPDATE listings SET status = ? WHERE listing_id = 'S0'",
+            (store.STATUS_SHORTLISTED,),
+        )
+        conn.commit()
+        assert store.shortlist_stale(conn) == []  # just seen: nothing to ask
+        assert await mgr.verify_shortlist() == 0
+
+    asyncio.run(run())
+
+
+def test_a_car_that_comes_back_loses_the_gone_mark(tmp_path):
+    conn, fake, rec, mgr = setup(tmp_path)
+    watch = new_watch(conn)
+    six_cars(fake)
+
+    async def run():
+        await mgr.poll_once(watch, baseline=True)
+        conn.execute(
+            "UPDATE listings SET status = ? WHERE listing_id = 'S0'",
+            (store.STATUS_SHORTLISTED,),
+        )
+        store.mark_removed(conn, "S0")
+        assert store.get_listing(conn, "S0")["removed_at"] is not None
+        # The seller bumps the post: it reappears in the results page.
+        await mgr.poll_once(watch)
+        assert store.get_listing(conn, "S0")["removed_at"] is None
+
+    asyncio.run(run())
+
