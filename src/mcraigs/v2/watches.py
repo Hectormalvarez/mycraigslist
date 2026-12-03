@@ -206,9 +206,14 @@ def rename_watch(conn: sqlite3.Connection, old: str, new: str) -> bool:
 
 
 def delete_watch(conn: sqlite3.Connection, name: str) -> bool:
-    """Drop the watch; listings and their history stay. True when removed."""
+    """Drop the watch; its hits, listings and history all stay.
+
+    Deleting the hits would destroy the only record of what that search found -
+    the owner's rule is that scraped data is never thrown away. Orphaned hits
+    are inert: nothing queries a name with no `watches` row, and re-creating
+    the name starts a fresh pool because `created` bounds it.
+    """
     cursor = conn.execute("DELETE FROM watches WHERE name = ?", (name,))
-    conn.execute("DELETE FROM watch_hits WHERE watch_name = ?", (name,))
     conn.commit()
     return cursor.rowcount == 1
 

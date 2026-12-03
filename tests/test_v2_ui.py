@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from mcraigs.v2 import cards, scraper, store, urlseed, watches
+from mcraigs.v2 import cards, market, scraper, store, urlseed, watches
 from mcraigs.v2 import settings as settings_mod
 from mcraigs.v2.telegram_ui import Bridge, market_target
 
@@ -189,6 +189,35 @@ def test_changing_who_may_list_bounds_the_pool_like_a_keyword_edit(tmp_path):
     # a different set of cars is a different pool, but nothing was deleted
     assert market.load_cohort(conn, watch="civic").tracked == 0
     assert store.count_for_watch(conn, "civic") == 1
+
+
+def test_dropping_a_watch_keeps_the_cars_it_found(tmp_path):
+    """Retention: the hits are the only record of what that search found."""
+    conn = store.connect(tmp_path / "cars.db")
+    watches.upsert_watch(conn, "civic", "https://x.test/c", 12000, 140000)
+    _seed_hit(conn, "c1", "2012 Honda Civic", 6000, 100000, 2012, "civic",
+              posted_at=store.utcnow_iso())
+
+    assert watches.delete_watch(conn, "civic") is True
+    assert watches.get_watch(conn, "civic") is None
+    assert store.count_for_watch(conn, "civic") == 1  # not thrown away
+    # An orphaned name is inert: only a watch that exists is ever queried.
+    assert [w.name for w in watches.list_watches(conn)] == []
+
+
+def test_recreating_a_dropped_name_starts_a_fresh_pool(tmp_path):
+    """Its old hits survive, but `created` bounds the pool at the new search."""
+    conn = store.connect(tmp_path / "cars.db")
+    watches.upsert_watch(conn, "civic", "https://x.test/c", 12000, 140000)
+    _seed_hit(conn, "c1", "2012 Honda Civic", 6000, 100000, 2012, "civic",
+              posted_at=store.utcnow_iso())
+    watches.delete_watch(conn, "civic")
+    conn.execute("UPDATE watch_hits SET last_hit_at = '2020-01-01T00:00:00+00:00'")
+    conn.commit()
+
+    watches.upsert_watch(conn, "civic", "https://x.test/c", 12000, 140000)
+    assert market.load_cohort(conn, watch="civic").tracked == 0  # stale by design
+    assert store.count_for_watch(conn, "civic") == 1  # still on disk
 
 
 def test_keyword_parsing_reads_and_normalizes_the_query_param():
