@@ -1,6 +1,6 @@
-"""mycraigslist entry point: python -m mcraigs."""
+"""mycraigslist entry point: python -m mcraigs (v2, ADR-008)."""
 
-from mcraigs.runner import main
+from mcraigs.v2.app import run
 
 if __name__ == "__main__":
-    main()
+    run()
