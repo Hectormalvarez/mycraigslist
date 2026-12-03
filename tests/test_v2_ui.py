@@ -144,12 +144,30 @@ def test_watches_card_rows_and_toggle(tmp_path):
     conn = store.connect(tmp_path / "cars.db")
     watches.upsert_watch(conn, "civic", "https://x.test/c", 12000, 140000)
     watches.set_paused(conn, "civic", True)
-    items = [(w, 34) for w in watches.list_watches(conn)]
+    stats = {"seen": 34, "active": 30, "in_budget": 28, "unique": 27}
+    items = [(w, stats) for w in watches.list_watches(conn)]
     text, markup = cards.watches_card(items)
     assert "1/5" in text and "1 paused" in text and "34 seen" in text
-    toggle = markup["inline_keyboard"][0][0]
-    assert toggle["text"] == "Resume" and toggle["callback_data"] == "wk:civic:resume"
+    assert "28 in budget" in text and "30 active" in text
+    row = markup["inline_keyboard"][0]
+    assert [b["callback_data"] for b in row] == [
+        "wk:civic:resume",
+        "mk:civic:overview",
+        "wk:civic:edit",
+        "wk:civic:drop",
+    ]
+    assert row[1]["text"].endswith("Market")
+    assert all(len(b["callback_data"]) <= 64 for b in row)
     assert "No watches yet" in cards.watches_card([])[0]
+
+
+def test_watches_card_still_renders_a_bare_seen_count(tmp_path):
+    """Transitional: the dashboard passed an int before stats existed."""
+    conn = store.connect(tmp_path / "cars.db")
+    watches.upsert_watch(conn, "civic", "https://x.test/c", 12000, 140000)
+    items = [(w, 34) for w in watches.list_watches(conn)]
+    text, _ = cards.watches_card(items)
+    assert "34 seen" in text and "in budget" not in text
 
 
 def test_alert_card_drop_badge_and_triage_swap():

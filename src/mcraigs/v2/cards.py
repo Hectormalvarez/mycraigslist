@@ -118,9 +118,9 @@ def setup_card(seed: Seed, max_price: int | None, max_miles: int | None) -> tupl
 
 
 def watches_card(
-    items: list[tuple[watches.Watch, int]], next_poll_minutes: int | None = None
+    items: list[tuple[watches.Watch, dict | int]], next_poll_minutes: int | None = None
 ) -> tuple[str, dict]:
-    """The /watches dashboard: name, budget, seen count, per-watch buttons."""
+    """The /watches dashboard: budget, live counts, per-watch buttons."""
     count = len(items)
     paused = sum(1 for watch, _ in items if watch.paused)
     header = f"Active watches ({count}/{watches.MAX_WATCHES})"
@@ -130,17 +130,26 @@ def watches_card(
         header += f" \u00b7 next poll in ~{next_poll_minutes}m"
     lines = [f"\U0001f4e1 {header}"]
     rows: list[list[dict]] = []
-    for watch, seen in items:
+    for watch, raw_stats in items:
+        stats = raw_stats if isinstance(raw_stats, dict) else {"seen": raw_stats}
         state = " \u23f8" if watch.paused else ""
         lines.append(
             f"\u2022 {watch.name}{state} \u2014 \u2264{_money(watch.max_price)}"
-            f" / {_miles(watch.max_miles)} \u00b7 {seen} seen"
+            f" / {_miles(watch.max_miles)} \u00b7 {stats.get('seen', 0)} seen"
         )
+        if "in_budget" in stats:
+            lines.append(
+                f"   {stats['in_budget']} in budget \u00b7 {stats.get('active', 0)} active"
+            )
         toggle = "Resume" if watch.paused else "Pause"
         action = "resume" if watch.paused else "pause"
         rows.append(
             [
                 {"text": toggle, "callback_data": f"wk:{watch.name}:{action}"},
+                {
+                    "text": "\U0001f4ca Market",
+                    "callback_data": f"mk:{watch.name}:overview",
+                },
                 {"text": "Edit Limits", "callback_data": f"wk:{watch.name}:edit"},
                 {"text": "Drop", "callback_data": f"wk:{watch.name}:drop"},
             ]
