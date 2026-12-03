@@ -20,6 +20,10 @@ from pathlib import Path
 from mcraigs.parser import DetailInfo, ListingRow
 
 SCHEMA_V2 = """
+-- One row per listing ever seen, whichever search found it. `status` is the
+-- owner's triage and survives removal; `detail_gz` keeps the first detail page
+-- ever read for this listing (first write wins) so a better parser can be re-run
+-- over history; `attrs` and `raw_json` are the page's own fields, untouched.
 CREATE TABLE IF NOT EXISTS listings (
     listing_id  TEXT PRIMARY KEY,
     first_seen  TEXT NOT NULL,
@@ -44,6 +48,8 @@ CREATE TABLE IF NOT EXISTS listings (
     raw_json    TEXT NOT NULL
 );
 
+-- Price history: a row is written only when the price actually changed, so the
+-- table reads as a list of drops rather than a poll log. Append-only.
 CREATE TABLE IF NOT EXISTS listing_snapshots (
     listing_id TEXT NOT NULL,
     seen_at    TEXT NOT NULL,
@@ -62,6 +68,9 @@ CREATE TABLE IF NOT EXISTS watches (
     last_polled_at TEXT
 );
 
+-- Which search returned which listing, and when it first/last did. Never pruned:
+-- an edit to a search's keywords must not erase the pool it used to return.
+-- `market.search_since` is what cuts the pool at the last such edit.
 CREATE TABLE IF NOT EXISTS watch_hits (
     listing_id  TEXT NOT NULL,
     watch_name  TEXT NOT NULL,

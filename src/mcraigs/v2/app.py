@@ -13,6 +13,18 @@ log = logging.getLogger(__name__)
 
 
 def run(settings_path: str | None = None) -> None:
+    """Wire settings, store, bridge and manager, then start the polling loop.
+
+    Two pieces of ordering are load-bearing. The optional v1 seed is applied
+    before the bridge exists, so the very first dashboard already lists the
+    migrated watch. And `holder` exists because the dependencies form a cycle:
+    the manager needs `send`, `send` needs the bridge, and the bridge needs
+    `on_watch_created`, which belongs to the manager.
+
+    The manager starts in a wrapped `post_init` rather than here, because PTB
+    invokes it inside the running event loop - which is what the per-watch poll
+    tasks and `create_task` require.
+    """
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s"
     )
