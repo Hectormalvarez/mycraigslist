@@ -22,6 +22,8 @@ class Seed:
     query: str  # human-readable target: 'honda civic', or last path word
     owner_only: bool
     suggested_name: str  # slug, collision-safe against existing watches
+    max_price: int | None = None  # prefill from the pasted URL, when present
+    max_miles: int | None = None
 
 
 def extract_url(text: str) -> str | None:
@@ -57,9 +59,15 @@ def find_seed(text: str, existing_names: set[str]) -> Seed | None:
         name = f"{base}-{suffix}"
         suffix += 1
 
+    def _int_param(key: str) -> int | None:
+        value = params.get(key, "").strip()
+        return int(value) if value.isdigit() else None
+
     return Seed(
         url=stripped,
         query=query,
         owner_only=params.get("purveyor") == "owner",
         suggested_name=name,
+        max_price=_int_param("max_price"),
+        max_miles=_int_param("max_auto_miles"),
     )

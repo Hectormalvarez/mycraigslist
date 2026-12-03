@@ -122,7 +122,7 @@ class Bridge:
             await self._reply(context, cards.usage_card())
             return
         self.pending_setup = seed
-        card_text, markup = cards.setup_card(seed, None, None)
+        card_text, markup = cards.setup_card(seed, seed.max_price, seed.max_miles)
         await self._reply(context, card_text, markup)
 
     async def on_callback(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -174,18 +174,23 @@ class Bridge:
                 await query.answer("This card expired - paste the URL again.")
                 return
             try:
-                watches.upsert_watch(self.conn, name, seed.url, price, miles)
+                created = watches.upsert_watch(self.conn, name, seed.url, price, miles)
             except ValueError as exc:
                 await query.answer(str(exc), show_alert=True)
                 return
             self.pending_setup = None
             miles_txt = f"{miles // 1000}k mi" if miles else "any miles"
-            await query.edit_message_text(
-                f"\u2705 Watching {name} - \u2264${price:,} \u00b7 {miles_txt}."
-                " First scan starts now."
-            )
+            if created:
+                text = (
+                    f"\u2705 Watching {name} - \u2264${price:,} \u00b7 {miles_txt}."
+                    " First scan starts now."
+                )
+            else:
+                text = f"\u270f\ufe0f Limits updated for {name} - \u2264${price:,} \u00b7 {miles_txt}."
+            await query.edit_message_text(text)
             await query.answer()
-            self.on_watch_created(watches.get_watch(self.conn, name))
+            if created:
+                self.on_watch_created(watches.get_watch(self.conn, name))
             return
 
         await query.answer("Unknown action.")
@@ -205,7 +210,10 @@ class Bridge:
                 query=name,
                 owner_only=False,
                 suggested_name=watch.name,
+                max_price=watch.max_price,
+                max_miles=watch.max_miles,
             )
+            self.pending_setup = seed  # the preset taps validate against this
             text, markup = cards.setup_card(seed, watch.max_price, watch.max_miles)
             await query.edit_message_text(text, reply_markup=markup)
             await query.answer()

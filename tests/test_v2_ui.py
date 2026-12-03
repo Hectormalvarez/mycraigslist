@@ -32,6 +32,21 @@ def test_urlseed_without_url_is_none():
     assert urlseed.find_seed("hello bot", set()) is None
 
 
+def test_urlseed_prefills_budgets_from_the_paste():
+    seed = urlseed.find_seed(
+        "https://austin.craigslist.org/search/cta?query=civic"
+        "&max_price=9500&max_auto_miles=150000",
+        set(),
+    )
+    assert seed.max_price == 9500 and seed.max_miles == 150000  # card prefill
+    assert "max_price" not in seed.url  # ...but the saved URL stays stripped
+
+    malformed = urlseed.find_seed(
+        "https://x.craigslist.org/search/cta?query=civic&max_price=cheap", set()
+    )
+    assert malformed.max_price is None  # junk degrades to "any", never crashes
+
+
 def write_settings(tmp_path, toml):
     path = tmp_path / "settings.toml"
     path.write_text(toml)
