@@ -663,150 +663,197 @@ class Bridge:
         await self._reply(context, card_text, markup, view="st")
 
     async def _setup_callback(self, query, parts: list[str]) -> None:
-        # st:{name}:{price}:{miles}:{verb}[:{value}]
-        _, name, price_raw, miles_raw, verb = parts[:5]
-        price = cards._decode(price_raw)
-        miles = cards._decode(miles_raw)
+        """One setup-card tap, routed by its verb.
+
+        The card is the only place a watch is created or its limits edited, so
+        this is where the `st:` grammar turns into database writes. The verb
+        decides which handler runs; everything shared lives in `_show_setup`
+        and `_pending_seed` below.
+        """
+        tap = cards.parse_setup(parts)
+        handlers = {
+            "p": self._setup_budget,
+            "m": self._setup_budget,
+            "q": self._setup_keywords,
+            "y": self._setup_purveyor,
+            "a": self._setup_area,
+            "rn": self._setup_rename,
+            "go": self._setup_start,
+        }
+        handler = handlers.get(tap.verb)
+        if handler is None:
+            await query.answer("Unknown action.")
+            return
+        await handler(query, tap)
+
+    async def _pending_seed(self, query, name: str) -> urlseed.Seed | None:
+        """The setup card this tap belongs to, or None once the tap is answered.
+
+        A tap carries the name its card was drawn with. If the pending seed
+        names something else, the keyboard on screen is older than the state
+        behind it - and answering nothing would leave the owner tapping a card
+        that can never respond again.
+        """
         seed = self.pending_setup
+        if seed is None or seed.suggested_name != name:
+            await query.answer("This card expired - paste the URL again.")
+            return None
+        return seed
 
-        if verb in ("p", "m"):
-            if seed is None or seed.suggested_name != name:
-                await query.answer("This card expired - paste the URL again.")
-                return
-            raw_value = parts[5]
-            if raw_value == "c":
-                self.pending_input = ("price" if verb == "p" else "miles", name)
-                noun = (
-                    "max price in dollars (e.g. 8500)"
-                    if verb == "p"
-                    else "mileage ceiling (e.g. 120k)"
-                )
-                # The ask rides on the card itself: a typed answer needs no
-                # second bubble to explain what it is answering.
-                text, markup = cards.setup_card(seed, price, miles)
-                await self._render_plain(
-                    query, f"\u270f\ufe0f Send the {noun}.\n\n{text}", markup, view="st"
-                )
-                return
-            value = cards._decode(raw_value)
-            price = value if verb == "p" else price
-            miles = value if verb == "m" else miles
-            text, markup = cards.setup_card(seed, price, miles)
-            await self._render_plain(query, text, markup, view="st")
+    async def _show_setup(
+        self,
+        query,
+        seed,
+        price: int | None,
+        miles: int | None,
+        prompt: str | None = None,
+    ) -> None:
+        """Redraw the setup card, with the question that caused it on top."""
+        text, markup = cards.setup_card(seed, price, miles)
+        await self._render_plain(
+            query, f"{prompt}\n\n{text}" if prompt else text, markup, view="st"
+        )
+
+    async def _setup_budget(self, query, tap: cards.SetupTap) -> None:
+        """A price or mileage preset, or the button that asks for a typed one."""
+        seed = await self._pending_seed(query, tap.name)
+        if seed is None:
             return
+        if tap.value == "c":
+            field = "price" if tap.verb == "p" else "miles"
+            self.pending_input = (field, tap.name)
+            noun = (
+                "max price in dollars (e.g. 8500)"
+                if field == "price"
+                else "mileage ceiling (e.g. 120k)"
+            )
+            # The ask rides on the card itself: a typed answer needs no second
+            # bubble to explain what it is answering.
+            await self._show_setup(
+                query, seed, tap.price, tap.miles, prompt=f"\u270f\ufe0f Send the {noun}."
+            )
+            return
+        value = int(tap.value)  # a preset amount: the card only offers numbers
+        price = value if tap.verb == "p" else tap.price
+        miles = value if tap.verb == "m" else tap.miles
+        await self._show_setup(query, seed, price, miles)
 
-        if verb == "q":
-            if seed is None or seed.suggested_name != name:
-                await query.answer("This card expired - paste the URL again.")
-                return
-            self.pending_input = ("query", name)
-            text, markup = cards.setup_card(seed, price, miles)
-            await self._render_plain(
-                query,
+    async def _setup_keywords(self, query, tap: cards.SetupTap) -> None:
+        """Ask for the words this search should use, keeping every other filter."""
+        seed = await self._pending_seed(query, tap.name)
+        if seed is None:
+            return
+        self.pending_input = ("query", tap.name)
+        await self._show_setup(
+            query,
+            seed,
+            tap.price,
+            tap.miles,
+            prompt=(
                 "\u270f\ufe0f Send the keywords for this search - a make and model,"
-                f" like honda odyssey ex-l.\n\n{text}",
-                markup,
-                view="st",
-            )
-            await query.answer()
-            return
+                " like honda odyssey ex-l."
+            ),
+        )
 
-        if verb == "y":
-            if seed is None or seed.suggested_name != name:
-                await query.answer("This card expired - paste the URL again.")
-                return
-            purveyor = {"o": "owner", "d": "dealer"}.get(parts[5])  # 'a' -> anyone
-            seed = dataclasses.replace(
-                seed,
-                owner_only=purveyor == "owner",
-                # `purveyor` is the search's own filter, so it belongs in the URL
-                # like the keywords do - not in a column that only some pages read.
-                url=urlseed.replace_params(seed.url, purveyor=purveyor),
-            )
-            self.pending_setup = seed
-            text, markup = cards.setup_card(seed, price, miles)
-            await self._render_plain(query, text, markup, view="st")
+    async def _setup_purveyor(self, query, tap: cards.SetupTap) -> None:
+        """Who may list it: owner, dealer, or anyone ('a', the default)."""
+        seed = await self._pending_seed(query, tap.name)
+        if seed is None:
             return
+        purveyor = {"o": "owner", "d": "dealer"}.get(tap.value)  # 'a' -> anyone
+        seed = dataclasses.replace(
+            seed,
+            owner_only=purveyor == "owner",
+            # `purveyor` is the search's own filter, so it belongs in the URL
+            # like the keywords do - not in a column that only some pages read.
+            url=urlseed.replace_params(seed.url, purveyor=purveyor),
+        )
+        self.pending_setup = seed
+        await self._show_setup(query, seed, tap.price, tap.miles)
 
-        if verb == "a":
-            if seed is None or seed.suggested_name != name:
-                await query.answer("This card expired - paste the URL again.")
-                return
-            raw_value = parts[5]
-            if raw_value == "c":
-                self.pending_input = ("area", name)
-                text, markup = cards.setup_card(seed, price, miles)
-                await self._render_plain(
-                    query,
-                    f"\u270f\ufe0f Send a 5-digit zip or a radius, like 40 mi.\n\n{text}",
-                    markup,
-                    view="st",
-                )
-                return
-            radius = int(raw_value)
-            seed = dataclasses.replace(
-                seed,
-                radius_miles=radius,
-                url=urlseed.replace_params(seed.url, radius=str(radius)),
-            )
-            self.pending_setup = seed
-            text, markup = cards.setup_card(seed, price, miles)
-            await self._render_plain(query, text, markup, view="st")
+    async def _setup_area(self, query, tap: cards.SetupTap) -> None:
+        """A radius preset, or the button that asks for a zip or a radius."""
+        seed = await self._pending_seed(query, tap.name)
+        if seed is None:
             return
-
-        if verb == "rn":
-            self.pending_rename_of = name
-            text, markup = self._watches_view()
-            await self._render_plain(
+        if tap.value == "c":
+            self.pending_input = ("area", tap.name)
+            await self._show_setup(
                 query,
-                "\u270f\ufe0f Send the new name (lowercase letters, digits, dashes)."
-                f"\n\n{text}",
-                markup,
-                view="watches",
+                seed,
+                tap.price,
+                tap.miles,
+                prompt="\u270f\ufe0f Send a 5-digit zip or a radius, like 40 mi.",
             )
             return
+        radius = int(tap.value)
+        seed = dataclasses.replace(
+            seed,
+            radius_miles=radius,
+            url=urlseed.replace_params(seed.url, radius=str(radius)),
+        )
+        self.pending_setup = seed
+        await self._show_setup(query, seed, tap.price, tap.miles)
 
-        if verb == "go":
-            if seed is None or seed.suggested_name != name:
-                await query.answer("This card expired - paste the URL again.")
-                return
-            try:
-                created = watches.upsert_watch(self.conn, name, seed.url, price, miles)
-            except ValueError as exc:
-                await query.answer(str(exc), show_alert=True)
-                return
-            self.pending_setup = None
-            miles_txt = f"{miles // 1000}k mi" if miles else "any miles"
-            if created:
-                text = (
-                    f"\u2705 Watching {name} - \u2264${price:,} \u00b7 {miles_txt}."
-                    " First scan starts now."
-                )
-            else:
-                text = f"\u270f\ufe0f Limits updated for {name} - \u2264${price:,} \u00b7 {miles_txt}."
-            # Saving must not be a dead end: both surfaces are one tap away,
-            # whether the card came from /watches or from a pasted URL.
-            await self._render_plain(
-                query,
-                text,
-                {
-                    "inline_keyboard": [
-                        [
-                            {"text": "\U0001f4e1 Watches", "callback_data": "wk:home"},
-                            {
-                                "text": "\U0001f4ca Market",
-                                "callback_data": f"mk:{name}:overview",
-                            },
-                        ]
+    async def _setup_rename(self, query, tap: cards.SetupTap) -> None:
+        """Rename the watch this card belongs to; the new name is typed next.
+
+        No pending-card check: renaming targets the stored watch by name, so it
+        does not depend on the card that carried the button.
+        """
+        self.pending_rename_of = tap.name
+        text, markup = self._watches_view()
+        await self._render_plain(
+            query,
+            "\u270f\ufe0f Send the new name (lowercase letters, digits, dashes)."
+            f"\n\n{text}",
+            markup,
+            view="watches",
+        )
+
+    async def _setup_start(self, query, tap: cards.SetupTap) -> None:
+        """Commit the card: create the watch, or update the limits of one."""
+        seed = await self._pending_seed(query, tap.name)
+        if seed is None:
+            return
+        try:
+            created = watches.upsert_watch(
+                self.conn, tap.name, seed.url, tap.price, tap.miles
+            )
+        except ValueError as exc:
+            await query.answer(str(exc), show_alert=True)
+            return
+        self.pending_setup = None
+        miles_txt = f"{tap.miles // 1000}k mi" if tap.miles else "any miles"
+        if created:
+            text = (
+                f"\u2705 Watching {tap.name} - \u2264${tap.price:,} \u00b7 {miles_txt}."
+                " First scan starts now."
+            )
+        else:
+            text = (
+                f"\u270f\ufe0f Limits updated for {tap.name}"
+                f" - \u2264${tap.price:,} \u00b7 {miles_txt}."
+            )
+        # Saving must not be a dead end: both surfaces are one tap away,
+        # whether the card came from /watches or from a pasted URL.
+        await self._render_plain(
+            query,
+            text,
+            {
+                "inline_keyboard": [
+                    [
+                        {"text": "\U0001f4e1 Watches", "callback_data": "wk:home"},
+                        {
+                            "text": "\U0001f4ca Market",
+                            "callback_data": f"mk:{tap.name}:overview",
+                        },
                     ]
-                },
-            )
-            await query.answer()
-            if created:
-                self.on_watch_created(watches.get_watch(self.conn, name))
-            return
-
-        await query.answer("Unknown action.")
+                ]
+            },
+        )
+        if created:
+            self.on_watch_created(watches.get_watch(self.conn, tap.name))
 
     async def _watch_callback(self, query, name: str, action: str) -> None:
         watch = watches.get_watch(self.conn, name)
