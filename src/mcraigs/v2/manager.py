@@ -17,7 +17,7 @@ from datetime import datetime
 import httpx
 
 from mcraigs.parser import parse_search_page
-from mcraigs.v2 import cards, outbox, scraper, store, urlseed, watches
+from mcraigs.v2 import cards, flows, outbox, scraper, store, urlseed, watches
 from mcraigs.v2.settings import Settings
 
 log = logging.getLogger(__name__)
@@ -273,11 +273,19 @@ class WatchManager:
             return 0
         if listing["status"] == store.STATUS_HIDDEN and channel == "telegram":
             return 0  # triage wins: hidden cars never re-alert
-        text, markup = cards.alert_card(listing, watch_name, prev_price=prev_price)
+        text, markup = cards.alert_card(
+            listing, watch_name, prev_price=prev_price,
+            flow=self._flow_for(watch_name),
+        )
         payload = json.dumps(
             {"text": text, "markup": markup, "photo": listing.get("photo_url")}
         )
         return 1 if outbox.queue_alert(self.conn, listing_id, channel, payload) else 0
+
+    def _flow_for(self, watch_name: str):
+        """The flow whose words an alert should use for this search."""
+        watch = watches.get_watch(self.conn, watch_name)
+        return flows.for_url(watch.url) if watch else flows.CARS
 
     def _queue_raw(self, key: str, text: str) -> None:
         outbox.queue_alert(self.conn, key, "telegram", json.dumps({"text": text}))

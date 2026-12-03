@@ -46,6 +46,10 @@ class Flow:
     attr_labels: tuple[tuple[str, str], ...] = ()  # (attr key, short label)
     price_ladder: tuple[int, ...] = ()  # setup-card presets, cheapest first
     keywords_required: bool = False  # refuse a watch that filters nothing
+    # Cars list five attributes because those are the five worth a line.
+    # Other categories have keys we cannot enumerate ahead of time, so
+    # they show whatever the detail page actually carried.
+    discover_attrs: bool = True
     dealer_variants: bool = False  # does this category have dealer listings?
 
     @property
@@ -78,6 +82,7 @@ CARS = Flow(
     ),
     price_ladder=(8000, 10000, 12000, 15000),
     dealer_variants=True,
+    discover_attrs=False,  # the five above are the whole car card
 )
 
 FURNITURE = Flow(

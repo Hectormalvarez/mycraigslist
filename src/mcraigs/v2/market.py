@@ -473,8 +473,33 @@ CAR_ATTR_FIELDS = (
 )
 
 
-def _attr_facts(attrs_json: str | None) -> list[tuple[str, str]]:
-    """(label, value) pairs from the stored attrs JSON; never raises on junk."""
+# Keys Craigslist uses across categories, with the label a phone can show.
+# Anything not listed here falls back to the last word of the key.
+ATTR_LABELS = {
+    "condition": "condition",
+    "sale_manufacturer": "make",
+    "sale_model": "model",
+    "sale_size": "size",
+    "auto_miles": "odometer",
+    "auto_title_status": "title",
+    "auto_paint": "paint",
+    "auto_vin": "vin",
+    "auto_engine": "engine",
+    "makemodel": "model",
+}
+
+
+def _attr_facts(
+    attrs_json: str | None, flow: flows.Flow | None = None
+) -> list[tuple[str, str]]:
+    """(label, value) pairs from the stored attrs JSON; never raises on junk.
+
+    Which keys appear depends on the category: a car page carries `auto_*`, a
+    furniture page carries `sale_*` and `condition`. The flow names the labels
+    it wants; where it has no opinion and the flow asks to discover (everything
+    but cars), whatever the page carried is shown, so a category we have not
+    seen yet still reads sensibly.
+    """
     if not attrs_json:
         return []
     try:
@@ -483,11 +508,22 @@ def _attr_facts(attrs_json: str | None) -> list[tuple[str, str]]:
         return []
     if not isinstance(attrs, dict):
         return []
-    return [
-        (label, str(attrs[key])[:18])
-        for key, label in CAR_ATTR_FIELDS
-        if attrs.get(key)
-    ]
+    flow = flow or flows.CARS
+    facts: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for key, label in flow.attr_labels:
+        if attrs.get(key):
+            facts.append((label, str(attrs[key])[:18]))
+            seen.add(key)
+    if flow.discover_attrs:
+        for key in sorted(attrs):
+            if key in seen or not attrs[key]:
+                continue
+            if flow.money_only and key.startswith("auto_"):
+                continue  # a car attribute on a listing that is not a car
+            label = ATTR_LABELS.get(key) or key.rsplit("_", 1)[-1][:9]
+            facts.append((label, str(attrs[key])[:18]))
+    return facts[:8]
 
 
 def car_detail(
@@ -512,7 +548,6 @@ def car_detail(
     # calling that "listed 0d ago" tells the owner a nine-day-old car is new.
     detail["days_source"] = "posted" if posted else ("seen" if hours is not None else None)
     detail["prev_price"] = store.prev_price(conn, listing_id)
-    detail["facts"] = _attr_facts(listing.get("attrs"))
     # Which searches returned this car - the link back from a car to the search
     # that found it, and the reason a Shortlist entry is not an orphan.
     detail["found_by"] = [
@@ -529,6 +564,7 @@ def car_detail(
     width = band_width_for(cohort.flow, cohort.max_price, cohort.rows)
     band = band_of(listing.get("price"), width)
     detail["flow"] = cohort.flow
+    detail["facts"] = _attr_facts(listing.get("attrs"), cohort.flow)
     detail["band"] = band
     detail["band_width"] = width
     detail["page"] = 0

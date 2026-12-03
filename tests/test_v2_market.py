@@ -1052,3 +1052,57 @@ def test_a_car_list_still_says_cars(conn):
     text, markup = cards.market_card("items", data)
     assert "Cars \u00b7" in text
     assert "1 cars" in texts(markup)  # the count button re-renders this screen
+
+
+# ---- flows: one listing's page says what that category actually has --------
+
+
+def test_a_furniture_item_page_shows_furniture_facts_and_no_car_fields(conn):
+    add(conn, "d1", "mid century walnut credenza", 0, category="fua")
+    conn.execute(
+        "UPDATE listings SET attrs = ? WHERE listing_id = 'd1'",
+        ('{"condition": "excellent", "sale_size": "72 x 20 x 30",'
+         ' "sale_manufacturer": "knoll", "auto_vin": "1HGCM"}',),
+    )
+    conn.commit()
+    watch(conn, "furn", max_price=500, url=FURNITURE_URL)
+    hit(conn, "d1", "furn")
+
+    detail = market.car_detail(conn, "d1", now=NOW, watch="furn")
+    text, markup = cards.car_card(detail, "furn")
+    assert text.startswith(flows.FURNITURE.emoji)
+    assert "condition" in text and "excellent" in text
+    assert "size" in text and "72 x 20 x 30" in text
+    assert "make" in text and "knoll" in text
+    assert "vin" not in text  # a car attribute on a listing that is not a car
+    for car_field in ("miles", "year", "title"):
+        assert car_field not in text, car_field
+    assert "free" in text  # a $0 listing, rendered honestly
+    assert any("Back to items" in b["text"] for r in markup["inline_keyboard"] for b in r)
+
+
+def test_a_car_item_page_still_shows_every_car_field(conn):
+    add(
+        conn, "c1", "2012 Honda Civic LX", 5000,
+        miles=100000, year=2012, title_status="clean", category="cta",
+    )
+    watch(conn, "civic", max_price=12000)
+    hit(conn, "c1", "civic")
+    detail = market.car_detail(conn, "c1", now=NOW, watch="civic")
+    text, markup = cards.car_card(detail, "civic")
+    assert text.startswith(flows.CARS.emoji)
+    assert "100,000 mi" in text and "2012" in text and "clean" in text
+    assert any("Back to cars" in b["text"] for r in markup["inline_keyboard"] for b in r)
+
+
+def test_an_alert_for_furniture_has_no_mileage_line(conn):
+    add(conn, "d1", "oak dining table", 40, category="fua")
+    listing = store.get_listing(conn, "d1")
+
+    furn_text, _ = cards.alert_card(listing, "furn", flow=flows.FURNITURE)
+    assert furn_text.startswith(flows.FURNITURE.emoji)
+    assert "mileage" not in furn_text and "mi " not in furn_text
+
+    car_text, _ = cards.alert_card(listing, "civic")
+    assert car_text.startswith(flows.CARS.emoji)
+    assert "mileage n/a" in car_text

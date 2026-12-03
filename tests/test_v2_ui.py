@@ -624,7 +624,11 @@ def test_car_callbacks_render_the_list_then_the_car(tmp_path):
 def _bridge_with_a_bare_car(tmp_path):
     s = settings_mod.load_settings(write_settings(tmp_path, MINIMAL))
     conn = store.connect(tmp_path / "cars.db")
-    watches.upsert_watch(conn, "civic", "https://x.test/s?query=civic", 12000, 140000)
+    # cat=cta is what makes this a *car* search: a URL with no category
+    # browses everything and renders as a generic item.
+    watches.upsert_watch(
+        conn, "civic", "https://x.test/s?cat=cta&query=civic", 12000, 140000
+    )
     _seed_hit(conn, "c1", "2012 Honda Civic LX", 5000, None, None, "civic")
     return Bridge(s, conn), conn
 

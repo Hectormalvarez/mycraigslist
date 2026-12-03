@@ -314,17 +314,21 @@ def alert_digest_card(entries: list[dict]) -> tuple[str, dict]:
     return "\n".join(lines), {"inline_keyboard": rows}
 
 
-def alert_card(listing: dict, watch_name: str, prev_price: int | None = None) -> tuple[str, dict]:
+def alert_card(
+    listing: dict,
+    watch_name: str,
+    prev_price: int | None = None,
+    flow=None,
+) -> tuple[str, dict]:
     """Photo-first deal card (the caller sends the photo when one exists)."""
+    flow = flow or flows.CARS
     title = html.escape((listing.get("title") or "Untitled listing")[:200])
     price = listing.get("price")
-    line = (
-        f"\U0001f697 {title} \u2014 ${price:,}"
-        if price
-        else f"\U0001f697 {title}"
-    )
+    line = f"{flow.emoji} {title}"
+    if price is not None:
+        line += f" \u2014 {_money(price)}"
     miles = listing.get("miles")
-    facts = [f"{miles:,} mi" if miles else "mileage n/a"]
+    facts = [] if flow.money_only else [f"{miles:,} mi" if miles else "mileage n/a"]
     if prev_price and price and prev_price > price:
         facts.append(f"\U0001f4c9 -${prev_price - price:,} drop")
     facts.append(f"\U0001f4cd {html.escape((listing.get('location') or 'area n/a')[:80])}")
@@ -827,22 +831,24 @@ def _car_specs(detail: dict, watch: str | None = None) -> list[tuple[str, str]]:
     def ago(days: int | None) -> str:
         return "today" if not days else f"{days}d ago"
 
+    flow = detail.get("flow") or flows.CARS
     posted_date_known = detail.get("days_source") == "posted"
     days = detail.get("days")
-    specs = [
-        ("price", f"${detail['price']:,}" if detail.get("price") else "unknown"),
-        ("miles", f"{detail['miles']:,} mi" if detail.get("miles") else "unknown"),
-        ("year", str(detail["year"]) if detail.get("year") else "unknown"),
-        # A listing we never enriched has no posted date; saying "listed 0d"
-        # would be inventing one, so the two clocks are labelled separately.
-        ("listed", ago(days) if posted_date_known else "unknown"),
-    ]
+    price = detail.get("price")
+    specs = [("price", _money(price) if price is not None else "unknown")]
+    if not flow.money_only:  # mileage and model year are car facts
+        specs.append(
+            ("miles", f"{detail['miles']:,} mi" if detail.get("miles") else "unknown")
+        )
+        specs.append(("year", str(detail["year"]) if detail.get("year") else "unknown"))
+    # A listing we never enriched has no posted date; saying "listed 0d"
+    # would be inventing one, so the two clocks are labelled separately.
+    specs.append(("listed", ago(days) if posted_date_known else "unknown"))
     if not posted_date_known and days is not None:
         specs.append(("seen", ago(days)))
-    specs += [
-        ("seller", detail.get("seller_type") or "unknown"),
-        ("title", detail.get("title_status") or "unknown"),
-    ]
+    specs.append(("seller", detail.get("seller_type") or "unknown"))
+    if not flow.money_only:  # "title status" is a vehicle-title field
+        specs.append(("title", detail.get("title_status") or "unknown"))
     removed = detail.get("removed_at")
     if removed:  # first line above the facts: the car is not for sale any more
         specs.insert(0, ("status", f"\u274c no longer listed {removed[:10]}"))
@@ -860,9 +866,12 @@ def _car_specs(detail: dict, watch: str | None = None) -> list[tuple[str, str]]:
 
 def car_card(detail: dict, watch: str | None = None) -> tuple[str, dict]:
     """One car in full: what the watcher stored, the triage verbs, and Back."""
+    flow = detail.get("flow") or flows.CARS
     title = html.escape((detail.get("title") or "Untitled listing")[:200])
     price = detail.get("price")
-    head = f"\U0001f697 {title}" + (f" \u2014 ${price:,}" if price else "")
+    head = f"{flow.emoji} {title}"
+    if price is not None:  # $0 is "free", not an absent price
+        head += f" \u2014 {_money(price)}"
     prev = detail.get("prev_price")
     if prev and price and prev > price:
         head += f" \U0001f4c9 -${prev - price:,}"
@@ -895,7 +904,7 @@ def car_card(detail: dict, watch: str | None = None) -> tuple[str, dict]:
                 }
             ]
         )
-    rows.append([{"text": "\u25c0 Back to cars", "callback_data": back}])
+    rows.append([{"text": f"\u25c0 Back to {flow.plural}", "callback_data": back}])
     return text, {"inline_keyboard": rows}
 
 
