@@ -684,7 +684,9 @@ def test_scoped_nav_callbacks_carry_the_watch(conn):
             for button in row
             if "callback_data" in button
         ]
-        pages = [cb for cb in callbacks if cb not in ("mk:home", "wk:home")]
+        pages = [
+            cb for cb in callbacks if cb not in ("mk:home", "wk:home", "hm:home")
+        ]
         # Nav stays on mk:<watch>:<page>; band taps open cars on cr:<watch>:...
         assert pages and all(
             cb.startswith("mk:civic:") or cb.startswith("cr:civic:") for cb in pages
@@ -860,7 +862,7 @@ def test_the_unscoped_pool_still_reaches_its_cars(conn):
     assert car_markup["inline_keyboard"][-1][0]["callback_data"] == "cr:-:b2p0"
 
 
-def test_scoped_pages_offer_a_way_back_to_the_chooser(conn):
+def test_every_market_page_offers_a_way_home(conn):
     add(conn, "c1", "2012 Honda Civic", 6000, year=2012, miles=100000)
     watch(conn, "civic", 12000)
     hit(conn, "c1", "civic")
@@ -868,12 +870,10 @@ def test_scoped_pages_offer_a_way_back_to_the_chooser(conn):
     _, scoped = cards.market_card(
         "overview", market.page_data(conn, "overview", now=NOW, watch="civic")
     )
-    assert scoped["inline_keyboard"][-1][0]["callback_data"] == "mk:home"
+    # Home lists every search, so it is the chooser and the way out at once.
+    assert scoped["inline_keyboard"][-1][1]["callback_data"] == "hm:home"
+    assert scoped["inline_keyboard"][-1][0]["callback_data"] == "wk:home"
 
     _, unscoped = cards.market_card("overview", market.page_data(conn, "overview", now=NOW))
-    assert all(
-        button.get("callback_data") != "mk:home"
-        for row in unscoped["inline_keyboard"]
-        for button in row
-    )
+    assert unscoped["inline_keyboard"][-1][1]["callback_data"] == "hm:home"
 

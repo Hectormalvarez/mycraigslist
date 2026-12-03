@@ -1,0 +1,301 @@
+"""ADR-014: one live message per chat, and the dashboard it opens on."""
+
+import asyncio
+import json
+
+from telegram.error import BadRequest
+
+from mcraigs.v2 import cards, live, market, store, watches
+from mcraigs.v2 import settings as settings_mod
+from mcraigs.v2.telegram_ui import Bridge
+
+MINIMAL = '[telegram]\nbot_token = "123:TOK"\nchat_id = "42"\n'
+
+
+class Message:
+    def __init__(self, message_id: int) -> None:
+        self.message_id = message_id
+
+
+class Bot:
+    """The slice of telegram.Bot that LiveMessage and the bridge touch."""
+
+    def __init__(self, fail_edit=None, fail_photo: bool = False) -> None:
+        self.sent: list[dict] = []
+        self.edits: list[dict] = []
+        self.photos: list[dict] = []
+        self.deleted: list[int] = []
+        self.fail_edit = fail_edit
+        self.fail_photo = fail_photo
+        self._next = 100
+
+    def _id(self) -> int:
+        self._next += 1
+        return self._next
+
+    async def send_message(self, **kwargs):
+        self.sent.append(kwargs)
+        return Message(self._id())
+
+    async def edit_message_text(self, **kwargs):
+        if self.fail_edit is not None:
+            raise self.fail_edit
+        self.edits.append(kwargs)
+        return Message(kwargs["message_id"])
+
+    async def send_photo(self, **kwargs):
+        if self.fail_photo:
+            raise RuntimeError("telegram cannot fetch the image")
+        self.photos.append(kwargs)
+        return Message(self._id())
+
+    async def delete_message(self, **kwargs):
+        self.deleted.append(kwargs["message_id"])
+
+
+class Query:
+    """The slice of telegram.CallbackQuery the bridge touches."""
+
+    def __init__(self, message_id: int = 500, text: str = "") -> None:
+        self.text, self.markup, self.answers = text, None, []
+        self.message = Message(message_id)
+
+    async def edit_message_text(self, text, reply_markup=None, parse_mode=None):
+        self.text, self.markup = text, reply_markup
+
+    async def answer(self, *args, **kwargs):
+        self.answers.append(args[0] if args else "")
+
+
+class Chat:
+    def __init__(self, chat_id: int) -> None:
+        self.id = chat_id
+
+
+class Update:
+    def __init__(self, chat_id: int = 42) -> None:
+        self.effective_chat = Chat(chat_id)
+
+
+class Context:
+    def __init__(self, bot: Bot) -> None:
+        self.bot = bot
+
+
+def seed_listing(conn, listing_id="c1", title="2012 Honda Civic", price=6000) -> None:
+    now = store.utcnow_iso()
+    conn.execute(
+        "INSERT INTO listings (listing_id, first_seen, last_seen, title, price,"
+        " miles, location, url, year, raw_json) VALUES (?,?,?,?,?,?,?,?,?,?)",
+        (listing_id, now, now, title, price, 100000, "austin",
+         f"https://x.test/{listing_id}", 2012, "{}"),
+    )
+    conn.execute(
+        "INSERT INTO watch_hits (listing_id, watch_name, first_hit_at, last_hit_at)"
+        " VALUES (?,?,?,?)",
+        (listing_id, "civic", now, now),
+    )
+    conn.commit()
+
+
+def make_bridge(tmp_path):
+    path = tmp_path / "settings.toml"
+    path.write_text(MINIMAL)
+    settings = settings_mod.load_settings(path)
+    conn = store.connect(tmp_path / "cars.db")
+    bridge = Bridge(settings, conn)
+    bot = Bot()
+    bridge.live.bot = bot  # _post_init does this when the app starts
+    return bridge, conn, bot
+
+
+# ---- the anchor ----------------------------------------------------------
+
+
+def test_first_card_is_sent_and_remembered_in_the_store(tmp_path):
+    conn = store.connect(tmp_path / "cars.db")
+    bot = Bot()
+    anchor = live.LiveMessage(bot, 42, conn)
+    asyncio.run(anchor.show("hello", {"inline_keyboard": []}))
+
+    assert [m["text"] for m in bot.sent] == ["hello"]
+    assert store.get_meta(conn, live.ANCHOR_KEY) == str(anchor.message_id)
+    # A restart reads the anchor back instead of posting a second greeting.
+    assert live.LiveMessage(Bot(), 42, conn).message_id == anchor.message_id
+
+
+def test_the_second_card_edits_the_first_instead_of_stacking(tmp_path):
+    conn = store.connect(tmp_path / "cars.db")
+    bot = Bot()
+    anchor = live.LiveMessage(bot, 42, conn)
+    asyncio.run(anchor.show("one"))
+    first = anchor.message_id
+
+    asyncio.run(anchor.show("two", parse_mode="HTML"))
+
+    assert len(bot.sent) == 1  # still exactly one message
+    assert len(bot.edits) == 1
+    assert bot.edits[0]["message_id"] == first
+    assert bot.edits[0]["text"] == "two" and bot.edits[0]["parse_mode"] == "HTML"
+
+
+def test_an_unchanged_card_is_not_an_error(tmp_path):
+    conn = store.connect(tmp_path / "cars.db")
+    bot = Bot()
+    anchor = live.LiveMessage(bot, 42, conn)
+    asyncio.run(anchor.show("same"))
+    bot.fail_edit = BadRequest("Message is not modified: identical content")
+
+    asyncio.run(anchor.show("same", {"inline_keyboard": []}))
+
+    assert len(bot.sent) == 1  # not re-posted, not deleted
+    assert bot.deleted == []
+    assert anchor.message_id is not None
+
+
+def test_a_deleted_anchor_is_replaced_and_readopted(tmp_path):
+    conn = store.connect(tmp_path / "cars.db")
+    bot = Bot()
+    anchor = live.LiveMessage(bot, 42, conn)
+    asyncio.run(anchor.show("one"))
+    first = anchor.message_id
+    bot.fail_edit = BadRequest("Message to edit not found")
+
+    asyncio.run(anchor.show("two"))
+
+    assert len(bot.sent) == 2
+    assert anchor.message_id != first
+    assert store.get_meta(conn, live.ANCHOR_KEY) == str(anchor.message_id)
+
+
+def test_a_photo_card_replaces_the_text_card_it_grows_out_of(tmp_path):
+    conn = store.connect(tmp_path / "cars.db")
+    bot = Bot()
+    anchor = live.LiveMessage(bot, 42, conn)
+    asyncio.run(anchor.show("text card"))
+    first = anchor.message_id
+
+    asyncio.run(anchor.show("car card", photo_url="https://img.test/x.jpg"))
+
+    assert bot.photos and bot.deleted == [first]
+    assert anchor.message_id != first
+
+
+def test_a_blocked_photo_falls_back_to_the_text_card(tmp_path):
+    conn = store.connect(tmp_path / "cars.db")
+    bot = Bot(fail_photo=True)
+    anchor = live.LiveMessage(bot, 42, conn)
+
+    asyncio.run(anchor.show("car card", photo_url="https://img.test/x.jpg"))
+
+    assert bot.photos == [] and [m["text"] for m in bot.sent] == ["car card"]
+
+
+def test_tapping_an_older_message_makes_it_the_anchor(tmp_path):
+    conn = store.connect(tmp_path / "cars.db")
+    anchor = live.LiveMessage(Bot(), 42, conn)
+    anchor.adopt(777)
+    assert anchor.message_id == 777
+    assert store.get_meta(conn, live.ANCHOR_KEY) == "777"
+
+
+# ---- home ----------------------------------------------------------------
+
+
+def test_home_is_a_dashboard_with_every_way_in(tmp_path):
+    bridge, conn, _ = make_bridge(tmp_path)
+    watches.upsert_watch(
+        conn, "civic", "https://x.test/s?query=honda+civic&purveyor=owner", 8000, 140000
+    )
+    seed_listing(conn)
+
+    text, markup = bridge._home_view()
+    assert text.startswith("\U0001f3e0")
+    assert "1 in budget" in text and "1 added today" in text
+    assert "honda civic" in text and "owner" in text
+    callbacks = [b["callback_data"] for row in markup["inline_keyboard"] for b in row]
+    assert "mk:civic:overview" in callbacks
+    assert {"wk:home", "hm:shortlist", "hm:add"} <= set(callbacks)
+    assert all(len(cb.encode("utf-8")) <= 64 for cb in callbacks)
+
+
+def test_home_with_no_searches_still_explains_itself(tmp_path):
+    bridge, _, _ = make_bridge(tmp_path)
+    text, markup = bridge._home_view()
+    assert "No searches yet" in text
+    callbacks = [b["callback_data"] for row in markup["inline_keyboard"] for b in row]
+    assert "hm:add" in callbacks
+
+
+def test_home_counts_come_from_the_store(tmp_path):
+    bridge, conn, _ = make_bridge(tmp_path)
+    seed_listing(conn)
+    conn.execute("UPDATE listings SET status = ?", (store.STATUS_SHORTLISTED,))
+    conn.commit()
+
+    stats = market.home_stats(conn)
+    assert stats["shortlisted"] == 1 and stats["added_today"] == 1
+    assert stats["last_poll_age"] is None  # no poll yet: never a fake number
+
+
+def test_a_command_answers_in_the_live_message_not_a_new_one(tmp_path):
+    bridge, conn, bot = make_bridge(tmp_path)
+    watches.upsert_watch(conn, "civic", "https://x.test/c", 12000, 140000)
+
+    asyncio.run(bridge.cmd_home(Update(), Context(bot)))
+    asyncio.run(bridge.cmd_home(Update(), Context(bot)))
+
+    assert len(bot.sent) == 1  # the dashboard, once
+    assert len(bot.edits) == 1  # the second /home rewrote it
+    assert "\U0001f3e0" in bot.sent[0]["text"]
+
+
+def test_the_dashboard_buttons_edit_in_place(tmp_path):
+    bridge, conn, _ = make_bridge(tmp_path)
+    seed_listing(conn)
+
+    shortlist = Query()
+    asyncio.run(bridge._home_callback(shortlist, "shortlist"))
+    assert shortlist.markup["inline_keyboard"][0][0]["callback_data"] == "hm:home"
+
+    add = Query()
+    asyncio.run(bridge._home_callback(add, "add"))
+    assert "pasted Craigslist search URL" in add.text  # how to add a search
+    assert add.markup["inline_keyboard"][0][0]["callback_data"] == "hm:home"
+
+    home = Query()
+    asyncio.run(bridge._home_callback(home, "home"))
+    assert home.text.startswith("\U0001f3e0")
+
+
+def test_a_digest_row_opens_that_cars_card(tmp_path):
+    bridge, conn, _ = make_bridge(tmp_path)
+    seed_listing(conn)
+    payload = {"text": "2012 Honda Civic - $6,000", "markup": cards.home_only()}
+    conn.execute(
+        "INSERT INTO alerts (listing_id, channel, status, payload) VALUES (?,?,?,?)",
+        ("c1", "telegram", "sent", json.dumps(payload)),
+    )
+    conn.commit()
+
+    query = Query()
+    asyncio.run(bridge._alert_callback(query, "c1"))
+    assert query.text == payload["text"]
+
+    missing = Query()
+    asyncio.run(bridge._alert_callback(missing, "nope"))
+    assert missing.answers == ["That car is no longer in the alert log."]
+
+
+def test_a_burst_of_alerts_renders_one_digest_card():
+    entries = [
+        {"listing_id": "c1", "title": "2012 Honda Civic", "price": 6000, "watch": "civic"},
+        {"listing_id": "c2", "title": "2013 Honda Odyssey EX-L", "price": 9000, "watch": "van"},
+    ]
+    text, markup = cards.alert_digest_card(entries)
+    assert "2 new cars" in text
+    assert "1. 2012 Honda Civic" in text and "2. 2013 Honda Odyssey EX-L" in text
+    rows = markup["inline_keyboard"]
+    assert [row[0]["callback_data"] for row in rows[:-1]] == ["al:c1", "al:c2"]
+    assert rows[-1][0]["callback_data"] == "hm:home"
+    assert all(len(b["callback_data"]) <= 64 for row in rows for b in row)

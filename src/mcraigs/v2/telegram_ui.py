@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import json
 import logging
 import time
 
@@ -22,7 +23,7 @@ from telegram.ext import (
     filters,
 )
 
-from mcraigs.v2 import cards, market, scraper, store, urlseed, watches
+from mcraigs.v2 import cards, live, market, scraper, store, urlseed, watches
 from mcraigs.v2.settings import Settings
 
 log = logging.getLogger(__name__)
@@ -65,6 +66,10 @@ class Bridge:
         self.pending_input: tuple[str, str] | None = None  # (price|miles|area|query, watch)
         self._detail_lock = asyncio.Lock()  # one on-demand read at a time
         self._last_detail_fetch = 0.0  # monotonic; throttles rapid taps
+        # The bot object arrives with the Application; the anchor id is read
+        # from the store now so a restart edits the message that is already
+        # there instead of posting another one.
+        self.live = live.LiveMessage(None, int(settings.chat_id), conn)
         self.app: Application = (
             ApplicationBuilder()
             .token(settings.bot_token)
@@ -76,6 +81,7 @@ class Bridge:
     async def _post_init(self, app: Application) -> None:
         await app.bot.set_my_commands(
             [
+                BotCommand("home", "dashboard: searches, counts, shortcuts"),
                 BotCommand("watches", "your searches: budgets, counts, market"),
                 BotCommand("market", "one search's pool: prices, makes, deals"),
                 BotCommand("shortlist", "your saved cars"),
@@ -86,14 +92,16 @@ class Bridge:
         adopted = watches.adopt_existing_history(self.conn)
         if adopted:
             log.info("watch_history: adopted %d existing watch(es)", adopted)
-        await app.bot.send_message(
-            chat_id=int(self.settings.chat_id),
-            text=cards.startup_card(watches.count_watches(self.conn)),
-        )
+        self.live.bot = app.bot
+        # One message, always: a restart rewrites the card that is already
+        # there instead of greeting the chat a second time.
+        text, markup = self._home_view()
+        await self.live.show(text, markup)
 
     def _register(self) -> None:
+        self.app.add_handler(CommandHandler("home", self.cmd_home))
+        self.app.add_handler(CommandHandler("start", self.cmd_home))
         self.app.add_handler(CommandHandler("watches", self.cmd_watches))
-        self.app.add_handler(CommandHandler("start", self.cmd_watches))
         self.app.add_handler(CommandHandler("market", self.cmd_market))
         self.app.add_handler(CommandHandler("shortlist", self.cmd_shortlist))
         self.app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, self.on_text))
@@ -106,12 +114,37 @@ class Bridge:
     async def _reply(
         self, context: ContextTypes.DEFAULT_TYPE, text: str, markup=None, parse_mode=None
     ) -> None:
+        """Answer in the single live message - a command never adds a bubble."""
+        if self.live.bot is not None:
+            await self.live.show(text, markup, parse_mode)
+            return
         await context.bot.send_message(
             chat_id=int(self.settings.chat_id),
             text=text,
             reply_markup=markup,
             parse_mode=parse_mode,
         )
+
+    def _home_view(self) -> tuple[str, dict]:
+        return cards.home_card(self._market_items(), market.home_stats(self.conn))
+
+    def _shortlist_view(self) -> tuple[str, dict]:
+        rows = [
+            dict(row)
+            for row in self.conn.execute(
+                "SELECT title, price, url FROM listings"
+                " WHERE status = ? ORDER BY last_seen DESC",
+                (store.STATUS_SHORTLISTED,),
+            )
+        ]
+        return cards.shortlist_card(rows), cards.home_only()
+
+    async def cmd_home(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """/home - the dashboard every other surface hangs off."""
+        if not self._is_owner(update):
+            return
+        text, markup = self._home_view()
+        await self._reply(context, text, markup)
 
     def _watches_view(self) -> tuple[str, dict]:
         """One row per watch, counted the same way /market counts its pool."""
@@ -130,6 +163,46 @@ class Bridge:
             log.debug("watches edit skipped", exc_info=True)
         await query.answer()
 
+    async def _render_plain(self, query, text: str, markup: dict | None) -> None:
+        """Edit a plain-text card in place and answer the tap."""
+        try:
+            await query.edit_message_text(text, reply_markup=markup)
+        except Exception:  # noqa: BLE001 - "message is not modified" is not an error
+            log.debug("plain edit skipped", exc_info=True)
+        await query.answer()
+
+    async def _home_callback(self, query, action: str) -> None:
+        """`hm:home`, `hm:shortlist`, `hm:add` - the three ways off the dashboard."""
+        if action == "shortlist":
+            await self._render_plain(query, *self._shortlist_view())
+            return
+        if action == "add":
+            await self._render_plain(query, cards.usage_card(), cards.home_only())
+            return
+        await self._render_plain(query, *self._home_view())
+
+    async def _alert_callback(self, query, listing_id: str) -> None:
+        """A tap on a digest row opens that car's own card, in place.
+
+        The card is read back from the alert it was sent as, so a burst of new
+        cars stays fully triageable without one message per car.
+        """
+        payload = None
+        row = self.conn.execute(
+            "SELECT payload FROM alerts WHERE listing_id = ? AND channel = 'telegram'"
+            " ORDER BY rowid DESC LIMIT 1",
+            (listing_id,),
+        ).fetchone()
+        if row is not None:
+            try:
+                payload = json.loads(row["payload"])
+            except json.JSONDecodeError:
+                payload = None  # a v1 payload is a bare sentence: nothing to open
+        if not payload or not payload.get("text"):
+            await query.answer("That car is no longer in the alert log.")
+            return
+        await self._render_plain(query, payload["text"], payload.get("markup"))
+
     async def cmd_watches(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not self._is_owner(update):
             return
@@ -139,15 +212,8 @@ class Bridge:
     async def cmd_shortlist(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not self._is_owner(update):
             return
-        rows = [
-            dict(row)
-            for row in self.conn.execute(
-                "SELECT title, price, url FROM listings"
-                " WHERE status = ? ORDER BY last_seen DESC",
-                (store.STATUS_SHORTLISTED,),
-            )
-        ]
-        await self._reply(context, cards.shortlist_card(rows))
+        text, markup = self._shortlist_view()
+        await self._reply(context, text, markup)
 
     async def cmd_market(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         """/market - one search's pool, or the chooser when several exist."""
@@ -336,9 +402,17 @@ class Bridge:
         query = update.callback_query
         data = query.data or ""
         parts = data.split(":")
+        # Whatever the owner tapped is the live message from now on: a card sent
+        # before this existed (or one whose anchor was deleted) becomes the
+        # anchor, so the next render edits something they can see.
+        self.live.adopt(getattr(getattr(query, "message", None), "message_id", None))
         try:
             if parts[0] == "st":
                 await self._setup_callback(query, parts)
+            elif parts[0] == "hm" and len(parts) == 2:
+                await self._home_callback(query, parts[1])
+            elif parts[0] == "al" and len(parts) == 2:
+                await self._alert_callback(query, parts[1])
             elif parts[0] == "mk":
                 await self._market_callback(query, parts[1:])
             elif parts[0] == cards.CAR_LIST and len(parts) >= 2:
@@ -431,13 +505,18 @@ class Bridge:
             raw_value = parts[5]
             if raw_value == "c":
                 self.pending_input = ("price" if verb == "p" else "miles", name)
-                await query.answer()
                 noun = (
                     "max price in dollars (e.g. 8500)"
                     if verb == "p"
                     else "mileage ceiling (e.g. 120k)"
                 )
-                await query.message.reply_text(f"Send the {noun}.")
+                # The ask rides on the card itself: a typed answer needs no
+                # second bubble to explain what it is answering.
+                text, markup = cards.setup_card(seed, price, miles)
+                await query.edit_message_text(
+                    f"\u270f\ufe0f Send the {noun}.\n\n{text}", reply_markup=markup
+                )
+                await query.answer()
                 return
             value = cards._decode(raw_value)
             price = value if verb == "p" else price
@@ -452,10 +531,13 @@ class Bridge:
                 await query.answer("This card expired - paste the URL again.")
                 return
             self.pending_input = ("query", name)
-            await query.answer()
-            await query.message.reply_text(
-                "Send the keywords for this search - a make and model, like honda odyssey ex-l."
+            text, markup = cards.setup_card(seed, price, miles)
+            await query.edit_message_text(
+                "\u270f\ufe0f Send the keywords for this search - a make and model,"
+                f" like honda odyssey ex-l.\n\n{text}",
+                reply_markup=markup,
             )
+            await query.answer()
             return
 
         if verb == "y":
@@ -483,10 +565,12 @@ class Bridge:
             raw_value = parts[5]
             if raw_value == "c":
                 self.pending_input = ("area", name)
-                await query.answer()
-                await query.message.reply_text(
-                    "Send a 5-digit zip or a radius, like 40 mi."
+                text, markup = cards.setup_card(seed, price, miles)
+                await query.edit_message_text(
+                    f"\u270f\ufe0f Send a 5-digit zip or a radius, like 40 mi.\n\n{text}",
+                    reply_markup=markup,
                 )
+                await query.answer()
                 return
             radius = int(raw_value)
             seed = dataclasses.replace(
@@ -502,8 +586,12 @@ class Bridge:
 
         if verb == "rn":
             self.pending_rename_of = name
+            text, markup = self._watches_view()
+            await query.edit_message_text(
+                f"\u270f\ufe0f Send the new name (lowercase letters, digits, dashes).\n\n{text}",
+                reply_markup=markup,
+            )
             await query.answer()
-            await query.message.reply_text("Send the new name (lowercase letters, digits, dashes).")
             return
 
         if verb == "go":

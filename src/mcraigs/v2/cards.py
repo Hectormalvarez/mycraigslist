@@ -59,13 +59,9 @@ def _decode(value: str) -> int | None:
     return None if value == NONE else int(value)
 
 
-def startup_card(watch_count: int) -> str:
-    noun = "watch" if watch_count == 1 else "watches"
-    return (
-        "\U0001f7e2 mycraigslist online\n"
-        f"{watch_count} active {noun} \u00b7 paste a Craigslist search URL"
-        " anytime to create a watch"
-    )
+def home_only() -> dict:
+    """The one button a plain-text card needs so it is never a dead end."""
+    return {"inline_keyboard": [[{"text": "\U0001f3e0 Home", "callback_data": "hm:home"}]]}
 
 
 def setup_card(seed: Seed, max_price: int | None, max_miles: int | None) -> tuple[str, dict]:
@@ -162,19 +158,124 @@ def watches_card(
         lines.append(footer)
         toggle = "Resume" if watch.paused else "Pause"
         action = "resume" if watch.paused else "pause"
+        # The name goes in the button, not just in the text above it: with two
+        # searches the rows are indistinguishable otherwise, and a tap is a
+        # commitment. Its own row keeps the label readable on a phone.
         rows.append(
             [
-                {"text": toggle, "callback_data": f"wk:{watch.name}:{action}"},
                 {
-                    "text": "\U0001f4ca Market",
+                    "text": f"\U0001f4ca {watch.name} \u00b7 {stats.get('in_budget', 0)} in budget",
                     "callback_data": f"mk:{watch.name}:overview",
-                },
-                {"text": "Edit Limits", "callback_data": f"wk:{watch.name}:edit"},
-                {"text": "Drop", "callback_data": f"wk:{watch.name}:drop"},
+                }
+            ]
+        )
+        rows.append(
+            [
+                {"text": f"\u23f8 {toggle}", "callback_data": f"wk:{watch.name}:{action}"},
+                {"text": "\u270f\ufe0f Edit limits", "callback_data": f"wk:{watch.name}:edit"},
+                {"text": "\U0001f5d1 Drop", "callback_data": f"wk:{watch.name}:drop"},
             ]
         )
     if not items:
         lines.append("No watches yet - paste a Craigslist search URL to create one.")
+    return "\n".join(lines), {"inline_keyboard": rows}
+
+
+def home_card(
+    items: list[tuple[watches.Watch, dict]], stats: dict
+) -> tuple[str, dict]:
+    """The screen the bot opens on: what is being watched, and the ways in.
+
+    Every other surface is one tap from here, which is what makes it a home
+    page rather than another report.
+    """
+    in_budget = sum(pair[1].get("in_budget", 0) for pair in items)
+    lines = [
+        "\U0001f3e0 mycraigslist",
+        " \u00b7 ".join(
+            [
+                f"{in_budget} in budget",
+                f"{stats.get('added_today', 0)} added today",
+                f"{stats.get('shortlisted', 0)} shortlisted",
+            ]
+        ),
+    ]
+    noun = "watch" if len(items) == 1 else "watches"
+    footer = f"{len(items)} {noun}"
+    if stats.get("last_poll_age") is not None:
+        footer += f" \u00b7 poll {_age_label(stats['last_poll_age'])}"
+    if stats.get("last_poll_ok") is False:
+        footer += " \u00b7 last poll failed"
+    lines.append(footer)
+    for watch, watch_stats_ in items:
+        state = " \u23f8" if watch.paused else ""
+        keywords = watch_stats_.get("keywords") or "any car"
+        listed = f" \u00b7 {watch_stats_['purveyor']}" if watch_stats_.get("purveyor") else ""
+        lines.append(f"\u2022 {watch.name}{state} \u2014 {keywords}{listed}")
+        lines.append(
+            f"   \u2264{_money(watch.max_price)} / {_miles(watch.max_miles)}"
+            f" \u00b7 {watch_stats_.get('in_budget', 0)} in budget"
+            f" \u00b7 {watch_stats_.get('active', 0)} active"
+        )
+    if not items:
+        lines.append("No searches yet \u2014 paste a Craigslist search URL to start one.")
+    rows: list[list[dict]] = []
+    if len(items) == 1:
+        name = items[0][0].name
+        rows.append(
+            [
+                {"text": "\U0001f4ca Market", "callback_data": f"mk:{name}:overview"},
+                {"text": "\u2b50 Shortlist", "callback_data": "hm:shortlist"},
+            ]
+        )
+    else:
+        # One shortcut per search: the market is per-search, so home is where
+        # you choose. Three fit on a phone without scrolling.
+        for watch, _ in items[:3]:
+            rows.append(
+                [
+                    {
+                        "text": f"\U0001f4ca {watch.name}",
+                        "callback_data": f"mk:{watch.name}:overview",
+                    }
+                ]
+            )
+        rows.append([{"text": "\u2b50 Shortlist", "callback_data": "hm:shortlist"}])
+    rows.append(
+        [
+            {"text": "\U0001f4e1 Watches", "callback_data": "wk:home"},
+            {"text": "\u2795 Add search", "callback_data": "hm:add"},
+        ]
+    )
+    return "\n".join(lines), {"inline_keyboard": rows}
+
+
+def alert_digest_card(entries: list[dict]) -> tuple[str, dict]:
+    """One card for a burst of new cars: newest first, one button each.
+
+    A cycle can surface several cars at once. One card per car would bury the
+    chat, so the burst becomes one card whose buttons open each car's own card
+    in place - triage stays reachable for every car, not just the last.
+    """
+    lines = [f"\U0001f697 {len(entries)} new cars"]
+    rows: list[list[dict]] = []
+    for index, entry in enumerate(entries[:5], start=1):
+        title = (entry.get("title") or "Untitled listing")[:40]
+        price = f" \u2014 ${entry['price']:,}" if entry.get("price") else ""
+        where = f" \u00b7 {entry['watch']}" if entry.get("watch") else ""
+        lines.append(f"{index}. {title}{price}{where}")
+        label = title[:24] + ("\u2026" if len(title) > 24 else "")
+        rows.append(
+            [
+                {
+                    "text": f"{index} \u00b7 {label}{price}",
+                    "callback_data": f"al:{entry['listing_id']}",
+                }
+            ]
+        )
+    if len(entries) > 5:
+        lines.append(f"\u2026 and {len(entries) - 5} more in the market")
+    rows.append([{"text": "\U0001f3e0 Home", "callback_data": "hm:home"}])
     return "\n".join(lines), {"inline_keyboard": rows}
 
 
@@ -204,7 +305,8 @@ def alert_card(listing: dict, watch_name: str, prev_price: int | None = None) ->
                 {"text": "\U0001f517 Open Listing", "url": listing.get("url") or "https://craigslist.org"},
                 {"text": "\u2b50 Shortlist", "callback_data": f"tg:{lid}:shortlist"},
                 {"text": "\U0001f648 Hide", "callback_data": f"tg:{lid}:hide"},
-            ]
+            ],
+            [{"text": "\U0001f3e0 Home", "callback_data": "hm:home"}],
         ]
     }
 
@@ -331,13 +433,14 @@ def _nav(page: str, watch: str | None = None) -> dict:
             {"text": "\u25b6", "callback_data": f"{prefix}:{following}"},
         ]
     ]
-    if watch:
-        rows.append([{"text": "\U0001f4e1 Watches", "callback_data": "wk:home"}])
-        rows.append(
-            [{"text": "\U0001f504 Switch search", "callback_data": "mk:home"}]
-        )
-    else:
-        rows.append([{"text": "\U0001f4e1 Watches", "callback_data": "wk:home"}])
+    # Every page carries both exits: home is where a search is chosen, watches
+    # is where it is managed. Neither is a dead end for the other.
+    rows.append(
+        [
+            {"text": "\U0001f4e1 Watches", "callback_data": "wk:home"},
+            {"text": "\U0001f3e0 Home", "callback_data": "hm:home"},
+        ]
+    )
     return {"inline_keyboard": rows}
 
 

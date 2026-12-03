@@ -38,19 +38,9 @@ def run(settings_path: str | None = None) -> None:
     holder: dict = {}
 
     async def send(text: str, markup=None, photo_url: str | None = None) -> None:
-        bot = holder["app"].bot
-        chat_id = int(settings.chat_id)
-        if photo_url:
-            try:
-                await bot.send_photo(
-                    chat_id=chat_id, photo=photo_url, caption=text, reply_markup=markup
-                )
-                return
-            except Exception:  # noqa: BLE001 - craigslist blocks hotlinking:
-                # Telegram's servers cannot fetch the image; the card still
-                # matters more than the picture, so fall through to text.
-                log.warning("photo send failed; falling back to text card")
-        await bot.send_message(chat_id=chat_id, text=text, reply_markup=markup)
+        # Alerts land in the same single message as everything else: a new car
+        # replaces the card on screen instead of stacking above it.
+        await holder["bridge"].live.show(text, markup, photo_url=photo_url)
 
     manager = WatchManager(settings, conn, send)
 
@@ -61,6 +51,7 @@ def run(settings_path: str | None = None) -> None:
         asyncio.get_running_loop().create_task(kick())
 
     bridge = telegram_ui.Bridge(settings, conn, on_watch_created=on_watch_created)
+    holder["bridge"] = bridge
     holder["app"] = bridge.app
 
     bridge_post_init = bridge.app.post_init

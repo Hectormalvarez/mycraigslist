@@ -308,14 +308,20 @@ def test_watches_card_rows_and_toggle(tmp_path):
     assert "1/5" in text and "1 paused" in text and "34 seen" in text
     assert "28 in budget" in text and "30 active" in text
     row = markup["inline_keyboard"][0]
-    assert [b["callback_data"] for b in row] == [
+    # The search's own row leads with its name: with two watches the rows are
+    # otherwise indistinguishable, and every tap is a commitment.
+    assert [b["callback_data"] for b in row] == ["mk:civic:overview"]
+    assert row[0]["text"].endswith("28 in budget") and "civic" in row[0]["text"]
+    assert [b["callback_data"] for b in markup["inline_keyboard"][1]] == [
         "wk:civic:resume",
-        "mk:civic:overview",
         "wk:civic:edit",
         "wk:civic:drop",
     ]
-    assert row[1]["text"].endswith("Market")
-    assert all(len(b["callback_data"]) <= 64 for b in row)
+    assert all(
+        len(b["callback_data"]) <= 64
+        for row in markup["inline_keyboard"]
+        for b in row
+    )
     assert "No watches yet" in cards.watches_card([])[0]
 
 
@@ -411,7 +417,7 @@ def test_watches_view_uses_the_same_stats_as_the_market(tmp_path):
     bridge = Bridge(s, conn)
     text, markup = bridge._watches_view()
     assert "1 seen" in text and "1 in budget" in text and "1 active" in text
-    assert markup["inline_keyboard"][0][1]["callback_data"] == "mk:civic:overview"
+    assert markup["inline_keyboard"][0][0]["callback_data"] == "mk:civic:overview"
     assert bridge._market_items()[0][1]["in_budget"] == 1
 
 
@@ -645,7 +651,7 @@ def test_the_dashboard_opens_from_inside_the_market(tmp_path):
     assert "honda odyssey" in dashboard.text  # the search, not just the slug
     assert "1 in budget" in dashboard.text
     # and straight back into that search's market
-    assert dashboard.markup["inline_keyboard"][0][1]["callback_data"] == "mk:odyssey:overview"
+    assert dashboard.markup["inline_keyboard"][0][0]["callback_data"] == "mk:odyssey:overview"
 
 
 def test_two_taps_in_the_same_breath_do_not_burst_requests(tmp_path, monkeypatch):

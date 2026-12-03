@@ -704,6 +704,31 @@ def watch_stats(conn, name: str, now: datetime | None = None) -> dict:
     return stats
 
 
+def home_stats(conn, now: datetime | None = None) -> dict:
+    """Counts for the home card: the whole store in four numbers.
+
+    Read straight from the tables rather than from a cohort: home must stay
+    cheap (it is the screen every session starts on) and must never depend on
+    one watch being selected.
+    """
+    now = now or datetime.now(timezone.utc)
+    shortlisted = conn.execute(
+        "SELECT count(*) FROM listings WHERE status = ?", (store.STATUS_SHORTLISTED,)
+    ).fetchone()[0]
+    added_today = conn.execute(
+        "SELECT count(*) FROM listings WHERE substr(first_seen, 1, 10) = ?",
+        (now.date().isoformat(),),
+    ).fetchone()[0]
+    poll = conn.execute("SELECT ts, ok FROM poll_health ORDER BY id DESC LIMIT 1").fetchone()
+    return {
+        "shortlisted": shortlisted,
+        "added_today": added_today,
+        # Both None-safes: a fresh install has no polls and no listings yet.
+        "last_poll_age": None if poll is None else hours_since(poll["ts"], now),
+        "last_poll_ok": None if poll is None else bool(poll["ok"]),
+    }
+
+
 def page_data(
     conn,
     page: str = "overview",
