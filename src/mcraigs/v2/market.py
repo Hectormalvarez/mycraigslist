@@ -395,9 +395,14 @@ def car_detail(
     if listing is None:
         return None
     now = now or datetime.now(timezone.utc)
-    hours = hours_since(listing.get("posted_at") or listing.get("first_seen"), now)
+    posted = listing.get("posted_at")
+    hours = hours_since(posted or listing.get("first_seen"), now)
     detail = dict(listing)
     detail["days"] = max(0, int(hours // 24)) if hours is not None else None
+    # Which clock the age came from. `first_seen` is when *we* first saw the
+    # listing, not when the seller posted it - 276 rows have no posted date, and
+    # calling that "listed 0d ago" tells the owner a nine-day-old car is new.
+    detail["days_source"] = "posted" if posted else ("seen" if hours is not None else None)
     detail["prev_price"] = store.prev_price(conn, listing_id)
     detail["facts"] = _attr_facts(listing.get("attrs"))
     band = band_of(listing.get("price"))

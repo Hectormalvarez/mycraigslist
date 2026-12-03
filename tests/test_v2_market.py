@@ -625,6 +625,27 @@ def test_car_page_reads_what_was_stored_and_says_unknown(conn):
     assert bare.count("unknown") >= 3  # never blank, never a zero
 
 
+def test_a_car_with_no_posted_date_does_not_claim_to_be_new(conn):
+    # seven days ago, never enriched: last_seen is fresh, posted_at is missing
+    add(conn, "sparse", "Buick Off-Road-Master Wagon", 2900, last_seen=ts(1))
+    conn.execute("UPDATE listings SET first_seen = ? WHERE listing_id = 'sparse'", (ts(24 * 7),))
+    conn.commit()
+
+    detail = market.car_detail(conn, "sparse", now=NOW)
+    assert detail["days_source"] == "seen"  # not "posted"
+    text = cards.car_card(detail, "civic")[0]
+    assert "listed unknown" in text
+    assert "seen   7d ago" in text  # when we first picked it up, labelled as such
+    assert "listed 0d" not in text
+
+    add(conn, "posted", "2012 Honda Civic", 6000, posted_at=ts(24 * 9))
+    posted_detail = market.car_detail(conn, "posted", now=NOW)
+    assert posted_detail["days_source"] == "posted"
+    posted_text = cards.car_card(posted_detail, "civic")[0]
+    assert "listed 9d ago" in posted_text
+    assert "seen" not in posted_text  # one clock only, and it is the seller's
+
+
 def test_back_returns_to_the_screen_the_car_was_on(conn):
     for index in range(10):
         add(conn, f"c{index}", f"2012 Honda Civic {index}", 5000, miles=100000, year=2012,

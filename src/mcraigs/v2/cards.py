@@ -565,14 +565,23 @@ def car_list_card(data: dict) -> tuple[str, dict]:
 
 def _car_specs(detail: dict) -> list[tuple[str, str]]:
     """Label/value lines for one car; anything never captured reads 'unknown'."""
+
+    def ago(days: int | None) -> str:
+        return "today" if not days else f"{days}d ago"
+
+    posted_date_known = detail.get("days_source") == "posted"
+    days = detail.get("days")
     specs = [
         ("price", f"${detail['price']:,}" if detail.get("price") else "unknown"),
         ("miles", f"{detail['miles']:,} mi" if detail.get("miles") else "unknown"),
         ("year", str(detail["year"]) if detail.get("year") else "unknown"),
-        (
-            "listed",
-            f"{detail['days']}d ago" if detail.get("days") is not None else "unknown",
-        ),
+        # A listing we never enriched has no posted date; saying "listed 0d"
+        # would be inventing one, so the two clocks are labelled separately.
+        ("listed", ago(days) if posted_date_known else "unknown"),
+    ]
+    if not posted_date_known and days is not None:
+        specs.append(("seen", ago(days)))
+    specs += [
         ("seller", detail.get("seller_type") or "unknown"),
         ("title", detail.get("title_status") or "unknown"),
     ]
