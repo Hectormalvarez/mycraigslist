@@ -1,5 +1,9 @@
 # mycraigslist
 
+[![CI](https://github.com/Hectormalvarez/mycraigslist/actions/workflows/ci.yml/badge.svg)](https://github.com/Hectormalvarez/mycraigslist/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](pyproject.toml)
+
 Personal Craigslist used-car deal watcher, run entirely from Telegram. Paste a
 Craigslist search URL into the chat to create a watch; every watch polls on a
 polite staggered schedule, filters by its own price/mileage budget, and sends
@@ -15,7 +19,8 @@ file you can explore freely.
 3. Get a bot token from [@BotFather](https://t.me/BotFather), message your bot
    once, and put the token plus your chat id (via [@userinfobot](https://t.me/userinfobot))
    into `settings.toml`
-4. Run: `.venv/bin/python -m mcraigs`
+4. Run: `.venv/bin/python -m mcraigs` - or the `mcraigs` script the editable
+   install drops in `.venv/bin/`
 
 The bot announces itself in your chat. Paste any Craigslist **search** URL
 (not a listing URL) — a setup card appears with budget-preset buttons; tap
@@ -130,3 +135,32 @@ First boot against a v1 database migrates in place: listings, price history,
 poster dates and retained detail HTML all survive; the legacy `search_url` and
 `[budget]` in `settings.toml` seed one watch named `main` (once, ever) and
 claim the existing pool. Delete those sections afterwards — they are inert.
+
+## The repo
+
+```text
+src/mcraigs/parser.py    HTML -> rows: search pages, detail pages, attributes. No network.
+src/mcraigs/v2/          the running bot
+  app.py                 wiring: settings -> store -> bridge -> manager, then run_polling()
+  telegram_ui.py         PTB handlers: they marshal, they never render
+  cards.py               every card as (text, markup) - pure, so the UI is testable
+  market.py              cohort math: bands, segments, standouts, per-page data
+  store.py               SQLite schema, WAL, idempotent migrations, every query
+  watches.py             watch CRUD and the append-only watch_history trail
+  flows.py               what a watch watches: budgets, pages, nouns (ADR-016)
+  scraper.py             async fetches, retry semantics, politeness guards
+  manager.py             one poll task per watch, alert gating, quiet hours
+  live.py                the one-message discipline: edit in place, never stack
+  urlseed.py             a pasted URL -> watch material, with budgets stripped
+  outbox.py              alerts persist before they send (ADR-008)
+  settings.py            settings.toml: secrets only, watches live in the database
+tests/                   242 tests and captured fixtures; no network (ADR-001)
+docs/decisions/          15 ADRs - superseded in place, never rewritten
+docs/stories/            user stories, US-001 onward
+docs/audits/             the UX audit behind v2
+tasks/                   sprint.md (what shipped), backlog.md (what is parked, and why)
+```
+
+`python -m pytest -q` is the whole check suite: no network, no bot token, no
+database file. `tasks/sprint.md` records what shipped and when; `docs/decisions/`
+records why it is shaped this way.
