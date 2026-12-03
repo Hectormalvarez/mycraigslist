@@ -133,13 +133,17 @@ def watches_card(
     rows: list[list[dict]] = []
     for watch, stats in items:
         state = " \u23f8" if watch.paused else ""
-        lines.append(
-            f"\u2022 {watch.name}{state} \u2014 \u2264{_money(watch.max_price)}"
-            f" / {_miles(watch.max_miles)} \u00b7 {stats.get('seen', 0)} seen"
+        keywords = stats.get("keywords") or "any car"
+        lines.append(f"\u2022 {watch.name}{state} \u2014 {keywords}")
+        footer = (
+            f"   \u2264{_money(watch.max_price)} / {_miles(watch.max_miles)}"
+            f" \u00b7 {stats.get('in_budget', 0)} in budget"
+            f" \u00b7 {stats.get('active', 0)} active"
+            f" \u00b7 {stats.get('seen', 0)} seen"
         )
-        lines.append(
-            f"   {stats.get('in_budget', 0)} in budget \u00b7 {stats.get('active', 0)} active"
-        )
+        if stats.get("last_poll_age") is not None:
+            footer += f" \u00b7 poll {_age_label(stats['last_poll_age'])}"
+        lines.append(footer)
         toggle = "Resume" if watch.paused else "Pause"
         action = "resume" if watch.paused else "pause"
         rows.append(
@@ -284,6 +288,17 @@ def _bar(count: int, top: int, width: int = 10) -> str:
     return "\u2588" * filled + "\u2591" * (width - filled)
 
 
+def _age_label(hours: float | None) -> str:
+    """'7m' / '2h' / '3d' - short enough for a one-line footer."""
+    if hours is None:
+        return "unknown"
+    if hours < 1:
+        return f"{max(1, int(hours * 60))}m"
+    if hours < 48:
+        return f"{int(hours)}h"
+    return f"{int(hours // 24)}d"
+
+
 def _nav(page: str, watch: str | None = None) -> dict:
     """◀ title ▶ row; the watch rides along so a page tap stays in its scope."""
     index = MARKET_PAGES.index(page)
@@ -300,10 +315,13 @@ def _nav(page: str, watch: str | None = None) -> dict:
             {"text": "\u25b6", "callback_data": f"{prefix}:{following}"},
         ]
     ]
-    if watch:  # a scoped page is a dead end without a way back to the chooser
+    if watch:
+        rows.append([{"text": "\U0001f4e1 Watches", "callback_data": "wk:home"}])
         rows.append(
             [{"text": "\U0001f504 Switch search", "callback_data": "mk:home"}]
         )
+    else:
+        rows.append([{"text": "\U0001f4e1 Watches", "callback_data": "wk:home"}])
     return {"inline_keyboard": rows}
 
 
@@ -311,16 +329,6 @@ def _scope_label(cohort) -> str:
     """Which search this page covers; escaped because the header is HTML."""
     label = cohort.query or cohort.watch_name or "all searches"
     return html.escape(label[:18])
-
-
-def _header(page: str, data: dict) -> str:
-    cohort = data["cohort"]
-    cap = _k(cohort.max_price) if cohort.max_price else "any price"
-    return (
-        f"\U0001f4ca Market \u00b7 {_scope_label(cohort)} \u00b7 \u2264{cap}\n"
-        f"{MARKET_TITLES[page]} \u00b7 {cohort.in_budget} in budget"
-        f" \u00b7 {cohort.active} active \u00b7 {cohort.unique} unique"
-    )
 
 
 def _band_buttons(bands, watch: str | None) -> list[list[dict]]:
@@ -339,11 +347,36 @@ def _band_buttons(bands, watch: str | None) -> list[list[dict]]:
 
 
 def _with_bands(rows: list[list[dict]], bands, watch: str | None) -> list[list[dict]]:
-    """Band buttons go above "Switch search" so leaving stays the last row."""
-    band_rows = _band_buttons(bands, watch)
-    if rows and rows[-1] and rows[-1][0].get("callback_data") == "mk:home":
-        return rows[:-1] + band_rows + [rows[-1]]
-    return rows + band_rows
+    """Band buttons sit directly under the chart that drew them."""
+    return rows[:1] + _band_buttons(bands, watch) + rows[1:]
+
+
+def _header(page: str, data: dict) -> str:
+    """The scope of this page: which search, what it costs, and its state.
+
+    Both caps are named, because `in budget` is decided by both - a header that
+    showed only the price cap while silently enforcing a mileage one was how
+    "/market agrees with /watches" quietly stopped being true.
+    """
+    cohort = data["cohort"]
+    search = data.get("search") or {}
+    cap = _k(cohort.max_price) if cohort.max_price else "any price"
+    miles = f" / {_miles(cohort.max_miles)}" if cohort.max_miles else ""
+    text = (
+        f"\U0001f4ca Market \u00b7 {_scope_label(cohort)} \u00b7 \u2264{cap}{miles}\n"
+        f"{MARKET_TITLES[page]} \u00b7 {cohort.in_budget} in budget"
+        f" \u00b7 {cohort.active} active \u00b7 {cohort.unique} unique"
+    )
+    notes: list[str] = []
+    if search.get("paused"):
+        notes.append("\u23f8 paused")
+    if search.get("last_poll_age") is not None and search["last_poll_age"] > 0.5:
+        notes.append(f"polled {_age_label(search['last_poll_age'])} ago")
+    if search.get("changed_age") is not None and search["changed_age"] <= 48:
+        notes.append(f"search changed {_age_label(search['changed_age'])} ago")
+    if notes:
+        text += "\n" + " \u00b7 ".join(notes)
+    return text
 
 
 def market_overview(data: dict) -> tuple[str, dict]:
@@ -564,7 +597,7 @@ def car_list_card(data: dict) -> tuple[str, dict]:
     return text, _car_nav(cars, watch, cars["items"])
 
 
-def _car_specs(detail: dict) -> list[tuple[str, str]]:
+def _car_specs(detail: dict, watch: str | None = None) -> list[tuple[str, str]]:
     """Label/value lines for one car; anything never captured reads 'unknown'."""
 
     def ago(days: int | None) -> str:
@@ -587,6 +620,11 @@ def _car_specs(detail: dict) -> list[tuple[str, str]]:
         ("title", detail.get("title_status") or "unknown"),
     ]
     specs += list(detail.get("facts") or [])
+    found = ", ".join(detail.get("found_by") or [])
+    # Provenance earns a line only when it says something the header does not:
+    # outside a search, or when several searches returned the same car.
+    if found and (watch is None or len(detail.get("found_by") or []) > 1):
+        specs.append(("found", found[:24]))
     where = (detail.get("location") or "").strip()
     if len(where) >= 3:  # Craigslist returns "n" for a truncated region
         specs.append(("where", where[:22]))
@@ -601,29 +639,37 @@ def car_card(detail: dict, watch: str | None = None) -> tuple[str, dict]:
     prev = detail.get("prev_price")
     if prev and price and prev > price:
         head += f" \U0001f4c9 -${prev - price:,}"
-    lines = [f"{label:<7}{html.escape(value)}" for label, value in _car_specs(detail)]
+    lines = [f"{label:<7}{html.escape(value)}" for label, value in _car_specs(detail, watch)]
     text = head + "\n<pre>" + "\n".join(lines) + "</pre>"
     token = market.car_token(detail.get("band"), detail.get("page") or 0)
     back = f"{CAR_LIST}:{watch or NO_WATCH}:{token}"
-    return text, {
-        "inline_keyboard": [
+    rows: list[list[dict]] = [
+        [
+            {
+                "text": "\U0001f517 Open",
+                "url": detail.get("url") or "https://craigslist.org",
+            },
+            {
+                "text": "\u2b50 Shortlist",
+                "callback_data": f"tg:{detail['listing_id']}:shortlist",
+            },
+            {
+                "text": "\U0001f648 Hide",
+                "callback_data": f"tg:{detail['listing_id']}:hide",
+            },
+        ]
+    ]
+    if watch:  # the car came out of a search; one tap goes back into it
+        rows.append(
             [
                 {
-                    "text": "\U0001f517 Open",
-                    "url": detail.get("url") or "https://craigslist.org",
-                },
-                {
-                    "text": "\u2b50 Shortlist",
-                    "callback_data": f"tg:{detail['listing_id']}:shortlist",
-                },
-                {
-                    "text": "\U0001f648 Hide",
-                    "callback_data": f"tg:{detail['listing_id']}:hide",
-                },
-            ],
-            [{"text": "\u25c0 Back to cars", "callback_data": back}],
-        ]
-    }
+                    "text": "\U0001f4ca This search",
+                    "callback_data": f"mk:{watch}:overview",
+                }
+            ]
+        )
+    rows.append([{"text": "\u25c0 Back to cars", "callback_data": back}])
+    return text, {"inline_keyboard": rows}
 
 
 MARKET_RENDERERS = {
@@ -654,9 +700,12 @@ def market_watches_card(items: list[tuple[watches.Watch, dict]]) -> tuple[str, d
     lines = ["\U0001f4ca Market \u00b7 choose a search"]
     rows: list[list[dict]] = []
     for watch, stats in items:
+        keywords = stats.get("keywords") or "any car"
+        state = " \u23f8" if watch.paused or stats.get("paused") else ""
         lines.append(
-            f"\u2022 {watch.name} \u2014 \u2264{_money(watch.max_price)}"
-            f" / {_miles(watch.max_miles)} \u00b7 {stats.get('in_budget', 0)} in budget"
+            f"\u2022 {watch.name}{state} \u2014 {keywords}"
+            f" \u00b7 \u2264{_money(watch.max_price)} / {_miles(watch.max_miles)}"
+            f" \u00b7 {stats.get('in_budget', 0)} in budget"
         )
         rows.append(
             [

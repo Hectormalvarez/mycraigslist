@@ -1,6 +1,7 @@
 """US-007R M4: urlseed parsing, settings, cards, PTB wiring smoke test."""
 
 import asyncio
+import dataclasses
 import gzip
 from pathlib import Path
 
@@ -516,6 +517,40 @@ def test_a_failed_read_still_renders_the_car(tmp_path, monkeypatch):
     assert "listed unknown" in query.text and "miles  unknown" in query.text
     assert "\U0001f517 Open" not in query.text  # buttons, not text
     assert query.markup is not None
+
+
+def test_saving_limits_leaves_both_surfaces_one_tap_away(tmp_path):
+    s = settings_mod.load_settings(write_settings(tmp_path, MINIMAL))
+    conn = store.connect(tmp_path / "cars.db")
+    bridge = Bridge(s, conn)
+    seed = urlseed.find_seed(
+        "https://austin.craigslist.org/search/cta?query=honda+odyssey", set()
+    )
+    bridge.pending_setup = dataclasses.replace(seed, suggested_name="odyssey")
+
+    query = _Query()
+    asyncio.run(
+        bridge._setup_callback(query, ["st", "odyssey", "8000", "140000", "go"])
+    )
+    assert "Watching odyssey" in query.text
+    callbacks = [b["callback_data"] for row in query.markup["inline_keyboard"] for b in row]
+    assert callbacks == ["wk:home", "mk:odyssey:overview"]
+
+
+def test_the_dashboard_opens_from_inside_the_market(tmp_path):
+    s = settings_mod.load_settings(write_settings(tmp_path, MINIMAL))
+    conn = store.connect(tmp_path / "cars.db")
+    watches.upsert_watch(conn, "odyssey", "https://x.test/s?query=honda+odyssey", 8000, 140000)
+    _seed_hit(conn, "c1", "2015 Honda Odyssey", 6000, 100000, 2015, "odyssey",
+              posted_at=store.utcnow_iso())
+    bridge = Bridge(s, conn)
+
+    dashboard = _Query()
+    asyncio.run(bridge._watches_callback(dashboard))
+    assert "honda odyssey" in dashboard.text  # the search, not just the slug
+    assert "1 in budget" in dashboard.text
+    # and straight back into that search's market
+    assert dashboard.markup["inline_keyboard"][0][1]["callback_data"] == "mk:odyssey:overview"
 
 
 def test_two_taps_in_the_same_breath_do_not_burst_requests(tmp_path, monkeypatch):

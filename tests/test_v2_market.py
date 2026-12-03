@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from mcraigs.v2 import cards, market, store
+from mcraigs.v2 import cards, market, store, watches
 
 NOW = datetime(2026, 12, 3, 12, 0, tzinfo=timezone.utc)
 
@@ -446,7 +446,9 @@ def test_value_page_escapes_html_in_titles(conn):
     text, markup = cards.market_card("value", market.page_data(conn, "value", now=NOW))
     assert "&amp;" in text  # escaped, so Telegram's HTML parser stays happy
     assert "<b>" not in text
-    assert len(markup["inline_keyboard"]) == 2  # nav row + link row
+    # nav row first, one link per pick last, with the dashboard row between
+    assert markup["inline_keyboard"][0][1]["callback_data"] == "mk:overview"
+    assert markup["inline_keyboard"][-1][0]["url"] == "https://x.test/cheap"
 
 
 def test_empty_pool_gets_a_sentence_not_a_crash(tmp_path):
@@ -475,6 +477,115 @@ def test_unknown_page_falls_back_to_overview(conn):
     fleet(conn)
     text, _ = cards.market_card("nonsense", market.page_data(conn, "overview", now=NOW))
     assert "Overview" in text
+
+
+def test_search_context_describes_one_search(conn):
+    add(conn, "c1", "2012 Honda Civic", 6000, year=2012, miles=100000)
+    watch(
+        conn,
+        "civic",
+        12000,
+        140000,
+        url="https://austin.craigslist.org/search/cta?query=honda+civic&postal=78759",
+    )
+    hit(conn, "c1", "civic")
+    conn.execute(
+        "INSERT INTO poll_health (watch_name, ts, ok, result_count) VALUES (?,?,?,?)",
+        ("civic", ts(0.4), 1, 12),
+    )
+    conn.execute("UPDATE watches SET last_polled_at = ? WHERE name = 'civic'", (ts(0.3),))
+    conn.execute(
+        "INSERT INTO watch_history"
+        " (watch_name, url, keywords, max_price, max_miles, reason, changed_at)"
+        " VALUES (?,?,?,?,?,?,?)",
+        ("civic", "https://x.test/s?query=honda+civic", "honda civic",
+         12000, 140000, "keywords", ts(5)),
+    )
+    conn.commit()
+
+    ctx = market.search_context(conn, "civic", now=NOW)
+    assert ctx["keywords"] == "honda civic"
+    assert ctx["max_price"] == 12000 and ctx["max_miles"] == 140000
+    assert ctx["paused"] is False and ctx["poll_ok"] is True
+    assert 0.3 <= ctx["last_poll_age"] < 0.6
+    assert ctx["changed_reason"] == "keywords" and ctx["changed_age"] == 5
+    # one source: the numbers and the description travel together
+    stats = market.watch_stats(conn, "civic", now=NOW)
+    assert stats["keywords"] == "honda civic" and stats["in_budget"] == 1
+
+
+def test_market_header_names_both_caps_and_the_search_state(conn):
+    add(conn, "c1", "2015 Honda Odyssey", 6000, year=2015, miles=100000)
+    watch(
+        conn,
+        "odyssey",
+        8000,
+        140000,
+        paused=True,
+        url="https://austin.craigslist.org/search/cta?query=honda+odyssey",
+    )
+    hit(conn, "c1", "odyssey")
+    conn.execute(
+        "INSERT INTO watch_history"
+        " (watch_name, url, keywords, max_price, max_miles, reason, changed_at)"
+        " VALUES (?,?,?,?,?,?,?)",
+        ("odyssey", "https://x.test/s?query=honda+odyssey", "honda odyssey",
+         8000, 140000, "keywords", ts(3)),
+    )
+    conn.commit()
+
+    text, _ = cards.market_card(
+        "overview", market.page_data(conn, "overview", now=NOW, watch="odyssey")
+    )
+    assert "honda odyssey" in text
+    assert "\u2264$8k / 140k mi" in text  # the cap that decides "in budget"
+    assert "paused" in text  # a paused search still analyses, and says so
+    assert "search changed 3h ago" in text
+
+
+def test_watches_card_shows_what_each_search_asks_for(tmp_path):
+    conn = store.connect(tmp_path / "cars.db")
+    watches.upsert_watch(conn, "odyssey", "https://x.test/s?query=honda+odyssey", 8000, 140000)
+    item = watches.list_watches(conn)[0]
+    stats = {
+        "seen": 9,
+        "active": 8,
+        "in_budget": 7,
+        "unique": 7,
+        "keywords": "honda odyssey",
+        "last_poll_age": 0.2,
+    }
+    text, _ = cards.watches_card([(item, stats)])
+    assert "honda odyssey" in text  # the search itself, not just its slug
+    assert "7 in budget" in text and "9 seen" in text
+    assert "poll 12m" in text
+
+
+def test_a_car_page_names_the_search_that_found_it(conn):
+    add(conn, "c1", "2012 Honda Civic", 6000, year=2012, miles=100000, posted_at=ts(24 * 3))
+    watch(conn, "civic", 12000, url="https://x.test/s?query=honda+civic")
+    hit(conn, "c1", "civic")
+
+    detail = market.car_detail(conn, "c1", now=NOW, watch="civic")
+    assert detail["found_by"] == ["civic"]
+
+    # inside its own search the header already says who it is: no noise line
+    scoped_text, scoped = cards.car_card(detail, "civic")
+    assert "found" not in scoped_text
+    callbacks = [b.get("callback_data") for row in scoped["inline_keyboard"] for b in row]
+    assert "mk:civic:overview" in callbacks  # one tap back into the search
+    assert scoped["inline_keyboard"][-1][0]["callback_data"] == "cr:civic:b2p0"
+
+    # from the unscoped pool, provenance is the only place it can be said
+    loose_text, _ = cards.car_card(detail, None)
+    assert "found  civic" in loose_text
+
+    # and a car two searches caught names both
+    watch(conn, "vans", 15000, url="https://x.test/s?query=minivan")
+    hit(conn, "c1", "vans")
+    shared = market.car_detail(conn, "c1", now=NOW, watch="civic")
+    shared_text, _ = cards.car_card(shared, "civic")
+    assert "found  civic, vans" in shared_text
 
 
 def test_header_names_the_scoped_search_with_matching_counts(conn):
@@ -529,7 +640,7 @@ def test_scoped_nav_callbacks_carry_the_watch(conn):
             for button in row
             if "callback_data" in button
         ]
-        pages = [cb for cb in callbacks if cb != "mk:home"]
+        pages = [cb for cb in callbacks if cb not in ("mk:home", "wk:home")]
         # Nav stays on mk:<watch>:<page>; band taps open cars on cr:<watch>:...
         assert pages and all(
             cb.startswith("mk:civic:") or cb.startswith("cr:civic:") for cb in pages

@@ -117,6 +117,19 @@ class Bridge:
         """One row per watch, counted the same way /market counts its pool."""
         return cards.watches_card(self._market_items())
 
+    async def _watches_callback(self, query) -> None:
+        """`wk:home` - the dashboard, edited into whatever market page is open.
+
+        One message, two views: /market and /watches are the same room seen from
+        different sides, so neither should be a dead end for the other.
+        """
+        text, markup = self._watches_view()
+        try:
+            await query.edit_message_text(text, reply_markup=markup)
+        except Exception:  # noqa: BLE001 - "message is not modified" is not an error
+            log.debug("watches edit skipped", exc_info=True)
+        await query.answer()
+
     async def cmd_watches(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not self._is_owner(update):
             return
@@ -334,6 +347,8 @@ class Bridge:
                 )
             elif parts[0] == cards.CAR_ONE and len(parts) == 3:
                 await self._car_callback(query, parts[1], parts[2])
+            elif parts[0] == "wk" and parts[1:] == ["home"]:
+                await self._watches_callback(query)
             elif parts[0] == "wk" and len(parts) == 3:
                 await self._watch_callback(query, parts[1], parts[2])
             elif parts[0] == "tg" and len(parts) == 3:
@@ -491,7 +506,22 @@ class Bridge:
                 )
             else:
                 text = f"\u270f\ufe0f Limits updated for {name} - \u2264${price:,} \u00b7 {miles_txt}."
-            await query.edit_message_text(text)
+            # Saving must not be a dead end: both surfaces are one tap away,
+            # whether the card came from /watches or from a pasted URL.
+            await query.edit_message_text(
+                text,
+                reply_markup={
+                    "inline_keyboard": [
+                        [
+                            {"text": "\U0001f4e1 Watches", "callback_data": "wk:home"},
+                            {
+                                "text": "\U0001f4ca Market",
+                                "callback_data": f"mk:{name}:overview",
+                            },
+                        ]
+                    ]
+                },
+            )
             await query.answer()
             if created:
                 self.on_watch_created(watches.get_watch(self.conn, name))

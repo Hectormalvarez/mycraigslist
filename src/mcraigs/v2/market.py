@@ -405,6 +405,16 @@ def car_detail(
     detail["days_source"] = "posted" if posted else ("seen" if hours is not None else None)
     detail["prev_price"] = store.prev_price(conn, listing_id)
     detail["facts"] = _attr_facts(listing.get("attrs"))
+    # Which searches returned this car - the link back from a car to the search
+    # that found it, and the reason a Shortlist entry is not an orphan.
+    detail["found_by"] = [
+        row[0]
+        for row in conn.execute(
+            "SELECT watch_name FROM watch_hits WHERE listing_id = ?"
+            " ORDER BY watch_name",
+            (listing_id,),
+        )
+    ]
     band = band_of(listing.get("price"))
     detail["band"] = band
     detail["page"] = 0
@@ -603,16 +613,57 @@ def standouts(rows: list[dict], limit: int = 10, min_comps: int = 5) -> list[dic
     return results[:limit]
 
 
+def search_context(
+    conn, watch: str, now: datetime | None = None
+) -> dict:
+    """One description of a search, shared by `/watches` and `/market`.
+
+    Both surfaces must describe the same search the same way: what it asks for,
+    what it costs, whether it is polling, and when it last changed. Whatever
+    only one of them knows how to say is exactly where the two drift apart
+    (ADR-010's lesson, applied to more than counts).
+    """
+    now = now or datetime.now(timezone.utc)
+    row = conn.execute(
+        "SELECT url, max_price, max_miles, paused, last_polled_at"
+        " FROM watches WHERE name = ?",
+        (watch,),
+    ).fetchone()
+    if row is None:
+        return {}
+    poll = conn.execute(
+        "SELECT ts, ok FROM poll_health WHERE watch_name = ? ORDER BY id DESC LIMIT 1",
+        (watch,),
+    ).fetchone()
+    change = conn.execute(
+        "SELECT changed_at, reason FROM watch_history"
+        " WHERE watch_name = ? ORDER BY id DESC LIMIT 1",
+        (watch,),
+    ).fetchone()
+    return {
+        "keywords": urlseed.keywords_from_url(row["url"]),
+        "max_price": row["max_price"],
+        "max_miles": row["max_miles"],
+        "paused": bool(row["paused"]),
+        "last_poll_age": hours_since(row["last_polled_at"], now),
+        "poll_ok": None if poll is None else bool(poll["ok"]),
+        "changed_at": None if change is None else change["changed_at"],
+        "changed_reason": None if change is None else change["reason"],
+        "changed_age": None if change is None else hours_since(change["changed_at"], now),
+    }
+
+
 def watch_stats(conn, name: str, now: datetime | None = None) -> dict:
     """The numbers /watches and /market both show for one search.
 
     `seen` is the all-time hit count - the same quantity `store.count_for_watch`
     reports - while active/in-budget/unique come from the scoped cohort. One
     source means the dashboard and the market page can never disagree about
-    what this search is holding.
+    what this search is holding, and `search_context` rides along so they also
+    agree about what it is asking for.
     """
     cohort = load_cohort(conn, now=now, watch=name)
-    return {
+    stats = {
         "seen": cohort.tracked,
         "active": cohort.active,
         "in_budget": cohort.in_budget,
@@ -620,6 +671,8 @@ def watch_stats(conn, name: str, now: datetime | None = None) -> dict:
         "max_price": cohort.max_price,
         "max_miles": cohort.max_miles,
     }
+    stats.update(search_context(conn, name, now=now))
+    return stats
 
 
 def page_data(
@@ -640,6 +693,8 @@ def page_data(
     cohort = load_cohort(conn, now=now, watch=watch)
     rows = cohort.rows
     payload: dict = {"cohort": cohort}
+    if watch is not None:
+        payload["search"] = search_context(conn, watch, now=now)
 
     if page == "car":
         payload["cars"] = cars_page(rows, band=band, index=index)
