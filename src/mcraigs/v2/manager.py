@@ -1,0 +1,283 @@
+"""v2 manager: per-watch jittered polling, triage-aware alerting, outbox (ADR-008).
+
+One asyncio task per watch (staggered first cycle), one outbox delivery task.
+Alerts persist before they send, so a Telegram outage delays cards instead of
+losing them. All decisions live here; the UI only renders and routes taps.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import random
+from collections.abc import Awaitable, Callable
+from datetime import datetime
+
+import httpx
+
+from mcraigs.parser import parse_search_page
+from mcraigs.v2 import cards, outbox, scraper, store, watches
+from mcraigs.v2.settings import Settings
+
+log = logging.getLogger(__name__)
+
+BASELINE_ALERTS = 3  # newest-N feedback burst when a watch is created
+OUTBOX_INTERVAL = 20.0  # seconds between delivery attempts
+HASH_KEY = "hash:{name}"  # meta key holding each watch's last page hash
+
+SendFn = Callable[..., Awaitable[None]]  # send(text=, markup=, photo_url=)
+
+
+def in_quiet_hours(hour: int, start: int, end: int) -> bool:
+    if start == end:
+        return False
+    if start < end:
+        return start <= hour < end
+    return hour >= start or hour < end
+
+
+class WatchManager:
+    def __init__(
+        self,
+        settings: Settings,
+        conn,  # noqa: ANN001 - sqlite3.Connection
+        send: SendFn,
+        fetch_fn=scraper.fetch,  # injectable for tests
+        rng: random.Random | None = None,
+        quiet_check: Callable[[], bool] | None = None,
+        next_wait: Callable[[random.Random], float] = scraper.next_wait_seconds,
+    ) -> None:
+        self.settings = settings
+        self.conn = conn
+        self.send = send
+        self.fetch_fn = fetch_fn
+        self.rng = rng or random.Random()
+        self.next_wait = next_wait
+        self.quiet_check = quiet_check or (
+            lambda: in_quiet_hours(
+                datetime.now().hour, settings.quiet_start, settings.quiet_end
+            )
+        )
+        self.tasks: dict[str, asyncio.Task] = {}
+        self._outbox_task: asyncio.Task | None = None
+        self._client: httpx.AsyncClient | None = None
+
+    # ---- lifecycle -------------------------------------------------------
+
+    async def start(self) -> None:
+        self._client = scraper.make_client()
+        active = watches.list_watches(self.conn)
+        for offset, watch in zip(scraper.stagger_offsets(len(active), self.rng), active):
+            await self.spawn(watch.name, offset)
+        self._outbox_task = asyncio.create_task(self._outbox_loop())
+
+    async def stop(self) -> None:
+        for task in list(self.tasks.values()):
+            task.cancel()
+        if self._outbox_task:
+            self._outbox_task.cancel()
+        if self._client:
+            await self._client.aclose()
+
+    async def spawn(self, name: str, offset: float = 0.0) -> None:
+        """Start (or restart) one watch's polling task with a first-cycle offset."""
+        old = self.tasks.pop(name, None)
+        if old is not None:
+            old.cancel()
+        self.tasks[name] = asyncio.create_task(self._watch_loop(name, offset))
+
+    async def _watch_loop(self, name: str, offset: float) -> None:
+        if offset:
+            await asyncio.sleep(offset)
+        while True:
+            watch = watches.get_watch(self.conn, name)
+            if watch is None:
+                self.tasks.pop(name, None)
+                return  # dropped: task retires silently
+            if not watch.paused:
+                try:
+                    await self.poll_once(watch)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:  # noqa: BLE001 - one bad cycle never kills the watch
+                    log.exception("poll failed for %s; continuing", name)
+            await asyncio.sleep(self.next_wait(self.rng))
+
+    async def on_watch_created(self, watch: watches.Watch) -> None:
+        """Immediate baseline scan: newest-3 alerts, the rest seeded silently."""
+        try:
+            await self.poll_once(watch, baseline=True)
+        except Exception:  # noqa: BLE001
+            log.exception("baseline poll failed for %s", watch.name)
+        await self.spawn(watch.name, scraper.STAGGER_GAP_SECONDS)
+
+    # ---- one poll --------------------------------------------------------
+
+    async def poll_once(self, watch: watches.Watch, baseline: bool = False) -> int:
+        """One polite cycle for one watch; returns alerts queued."""
+        client = self._client or scraper.make_client()
+        try:
+            page = await self.fetch_fn(client, watch.url)
+        except scraper.FetchError as exc:
+            watches.record_health(
+                self.conn, watch.name, ok=False, result_count=0, note=str(exc)
+            )
+            raise
+        hash_key = HASH_KEY.format(name=watch.name)
+        if store.get_meta(self.conn, hash_key) == page.sha256:
+            watches.record_health(
+                self.conn, watch.name, ok=True, result_count=0, note="unchanged"
+            )
+            return 0
+        store.set_meta(self.conn, hash_key, page.sha256)
+
+        rows = parse_search_page(page.html)
+        store.upsert_listings(self.conn, rows)
+        new_hits = store.record_watch_hits(
+            self.conn, [row.listing_id for row in rows], watch.name
+        )
+        watches.record_health(self.conn, watch.name, ok=True, result_count=len(rows))
+        watches.prune_health(self.conn)
+        watches.touch_polled(self.conn, watch.name)
+
+        if not rows:
+            if watches.should_fire_zero_canary(self.conn, watch.name, 0):
+                watches.record_health(
+                    self.conn, watch.name, ok=True, result_count=0,
+                    note="zero-result canary",
+                )
+                self._queue_raw(
+                    f"meta:zero:{watch.name}",
+                    f"\u26a0\ufe0f {watch.name} returned 0 results - posting paused"
+                    " or the search URL drifted. Polling continues.",
+                )
+            return 0
+
+        by_id = {row.listing_id: row for row in rows}
+        candidates = [by_id[lid] for lid in new_hits if lid in by_id]
+        candidates = [row for row in candidates if self._qualifies(row, watch)]
+        if baseline:
+            candidates.sort(key=lambda r: (r.year or 0, r.price or 0), reverse=True)
+            candidates = candidates[:BASELINE_ALERTS]
+
+        queued = await self._alert_new(watch, candidates)
+        known = [
+            by_id[lid]
+            for lid in by_id
+            if lid not in set(new_hits) and self._qualifies(by_id[lid], watch)
+        ]
+        queued += self._alert_drops(watch, known)  # price cuts on cars we know
+        return queued
+
+    @staticmethod
+    def _qualifies(row, watch: watches.Watch) -> bool:  # noqa: ANN001 - ListingRow
+        if row.price is None:
+            return False
+        if watch.max_price is not None and row.price > watch.max_price:
+            return False
+        return True
+
+    async def _alert_new(self, watch: watches.Watch, candidates) -> int:  # noqa: ANN001
+        """Detail-fetch the guard-approved rows and queue their cards."""
+        if not candidates:
+            return 0
+        details = await scraper.ensure_details(
+            self._client,
+            candidates,
+            min_price=self.settings.min_price,
+            max_price=watch.max_price,
+            fetch_fn=self.fetch_fn,
+        )
+        by_id = {d.listing_id: d for d in details}
+        queued = 0
+        for row in candidates:
+            detail = by_id.get(row.listing_id)
+            if detail is None:
+                continue  # fetch failed: no miles, card still goes out (v1 rule)
+            if detail.info.miles is not None:
+                store.update_listing_miles(self.conn, row.listing_id, detail.info.miles)
+                if watch.max_miles is not None and detail.info.miles > watch.max_miles:
+                    continue  # over the mileage budget: never alerted
+            if detail.photo_url:
+                store.set_photo_url(self.conn, row.listing_id, detail.photo_url)
+            queued += self._queue_card(row.listing_id, watch.name, prev_price=None)
+        return queued
+
+    def _alert_drops(self, watch: watches.Watch, rows) -> int:  # noqa: ANN001
+        """Price cuts on known cars: alert once per distinct previous price."""
+        queued = 0
+        for row in rows:
+            previous = store.prev_price(self.conn, row.listing_id)
+            if previous is None or row.price is None or row.price >= previous:
+                continue
+            if self._queue_card(
+                row.listing_id,
+                watch.name,
+                prev_price=previous,
+                channel=f"drop:{previous}",
+            ):
+                queued += 1
+        return queued
+
+    def _queue_card(
+        self,
+        listing_id: str,
+        watch_name: str,
+        prev_price: int | None,
+        channel: str = "telegram",
+    ) -> int:
+        listing = store.get_listing(self.conn, listing_id)
+        if listing is None:
+            return 0
+        if listing["status"] == store.STATUS_HIDDEN and channel == "telegram":
+            return 0  # triage wins: hidden cars never re-alert
+        text, markup = cards.alert_card(listing, watch_name, prev_price=prev_price)
+        payload = json.dumps(
+            {"text": text, "markup": markup, "photo": listing.get("photo_url")}
+        )
+        return 1 if outbox.queue_alert(self.conn, listing_id, channel, payload) else 0
+
+    def _queue_raw(self, key: str, text: str) -> None:
+        outbox.queue_alert(self.conn, key, "telegram", json.dumps({"text": text}))
+
+    # ---- outbox delivery -------------------------------------------------
+
+    async def deliver_pending(self) -> int:
+        """Send every pending alert once; failures retry, exhaustion notifies."""
+        if self.quiet_check():
+            return 0  # quiet hours: hold the outbox until morning
+        sent = 0
+        for alert in outbox.pending_alerts(self.conn):
+            lid, channel = alert["listing_id"], alert["channel"]
+            if outbox.gave_up(self.conn, lid, channel):
+                continue
+            try:
+                payload = json.loads(alert["payload"])
+            except json.JSONDecodeError:
+                payload = {"text": str(alert["payload"])}
+            try:
+                await self.send(
+                    text=payload.get("text", ""),
+                    markup=payload.get("markup"),
+                    photo_url=payload.get("photo"),
+                )
+            except Exception as exc:  # noqa: BLE001 - delivery never crashes the loop
+                log.warning("alert delivery failed for %s: %s", lid, exc)
+                outbox.bump_attempt(self.conn, lid, channel)
+                if outbox.gave_up(self.conn, lid, channel):
+                    outbox.queue_gave_up_notice(self.conn, alert)
+                continue
+            outbox.mark_sent(self.conn, lid, channel)
+            sent += 1
+        return sent
+
+    async def _outbox_loop(self) -> None:
+        while True:
+            try:
+                await self.deliver_pending()
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001
+                log.exception("outbox pass failed; continuing")
+            await asyncio.sleep(OUTBOX_INTERVAL)
