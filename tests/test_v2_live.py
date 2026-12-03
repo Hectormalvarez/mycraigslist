@@ -586,3 +586,26 @@ def test_a_failing_redraw_never_stops_polling(tmp_path):
         settings, conn, lambda *a, **k: None, fetch_fn=_never_fetch, on_cycle=on_cycle
     )
     asyncio.run(manager._after_cycle())  # must not raise
+
+
+def test_a_cleared_chat_rebuilds_its_card(tmp_path):
+    """The owner deleted the chat's history: the anchor is gone.
+
+    Telegram answers `message to edit not found`, which is not "not modified" -
+    so the card has to be resent rather than the update quietly dropped. This is
+    what made the bot look dead after a history wipe.
+    """
+    bridge, conn, _ = make_bridge(tmp_path)
+    bot = bridge.live.bot
+    bot.fail_edit = BadRequest("Message to edit not found")
+    bridge.live._remember(999)  # a message the owner has since deleted
+    bridge.live._remember_view("home")
+
+    async def run():
+        assert await bridge.refresh_dashboard() is True
+        assert bridge.live.message_id != 999  # a fresh card, not the dead id
+        assert bot.sent, "a new card was never sent"
+        assert "\U0001f3e0" in bot.sent[-1]["text"]
+        assert store.get_meta(conn, live.ANCHOR_KEY) == str(bridge.live.message_id)
+
+    asyncio.run(run())
