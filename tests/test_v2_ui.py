@@ -180,6 +180,19 @@ def test_alert_card_drop_badge_and_triage_swap():
     assert any(label.endswith("Shortlist") for label in labels)
 
 
+def test_market_chooser_lists_each_watch(tmp_path):
+    conn = store.connect(tmp_path / "cars.db")
+    watches.upsert_watch(conn, "civic", "https://x.test/c", 12000, 140000)
+    watches.upsert_watch(conn, "trucks", "https://x.test/t", 20000, None)
+    items = [(w, {"in_budget": 0}) for w in watches.list_watches(conn)]
+
+    text, markup = cards.market_watches_card(items)
+    assert "choose a search" in text and "civic" in text and "trucks" in text
+    callbacks = [row[0]["callback_data"] for row in markup["inline_keyboard"]]
+    assert callbacks == ["mk:civic:overview", "mk:trucks:overview"]
+    assert "No watches yet" in cards.market_watches_card([])[0]
+
+
 def test_shortlist_and_usage_cards():
     assert "empty" in cards.shortlist_card([])
     text = cards.shortlist_card(

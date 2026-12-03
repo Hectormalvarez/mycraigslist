@@ -449,5 +449,31 @@ def market_card(page: str, data: dict) -> tuple[str, dict]:
     return MARKET_RENDERERS[page](data)
 
 
+def market_watches_card(items: list[tuple[watches.Watch, dict]]) -> tuple[str, dict]:
+    """The /market entry point when several searches exist: pick one.
+
+    Sent as plain text (no <pre> tables, no parse mode): it only routes, so it
+    has no reason to carry HTML.
+    """
+    lines = ["\U0001f4ca Market \u00b7 choose a search"]
+    rows: list[list[dict]] = []
+    for watch, stats in items:
+        lines.append(
+            f"\u2022 {watch.name} \u2014 \u2264{_money(watch.max_price)}"
+            f" / {_miles(watch.max_miles)} \u00b7 {stats.get('in_budget', 0)} in budget"
+        )
+        rows.append(
+            [
+                {
+                    "text": f"{watch.name} \u00b7 \u2264{_money(watch.max_price)}",
+                    "callback_data": f"mk:{watch.name}:overview",
+                }
+            ]
+        )
+    if not items:
+        lines.append("No watches yet - paste a Craigslist search URL to create one.")
+    return "\n".join(lines), {"inline_keyboard": rows}
+
+
 
 
