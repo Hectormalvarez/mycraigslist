@@ -7,9 +7,9 @@
 
 ## Next (market tracker, 2026-12-03)
 - **Detail backfill** — 265 in-budget rows still have no mileage/dates because the
-  app only enriches rows it alerts on. `scripts/backfill_market_age.py` is dead
-  code (imports the retired `mcraigs.poller`); needs a v2 rewrite at ~0.3 req/s,
-  resumable, so `/market` stops saying "miles 311/452".
+  app only enriches rows it alerts on. Needs an operator script (the v1 one went
+  with the v2 rewrite) at ~0.3 req/s, resumable, so `/market` stops saying
+  "miles 311/452".
 - **Comp hygiene** — a segment whose comps are themselves bait (a $3k median for
   2017 Traverses) still produces a plausible-looking pick. Scan `detail_gz` body
   text for financing/down-payment language and cluster reposts before trusting a
