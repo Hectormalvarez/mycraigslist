@@ -40,7 +40,9 @@ search configuration lives in any file.
   see the cars behind it — eight per screen, newest first — then tap a **car** to
   read everything stored about it (miles, title status, body/transmission/
   drivetrain, days listed) with Open, Shortlist and Hide, and Back returning to
-  the exact screen you left.
+  the exact screen you left. The first time you open a car that has never been
+  read, its detail page is fetched once (posted date, odometer, title status,
+  attributes, photo) — after that it is instant and offline.
 - **`/shortlist`** — your saved cars.
 - **Price drops** — a seller cut that stays inside a watch's budget pages you
   once per distinct price, with the drop badge.

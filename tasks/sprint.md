@@ -212,6 +212,7 @@ _Superseded 2026-12-01 — kept for the record; see Sprint 6._
 
 ### Post-deploy fix
 
+- [x] `feat(market)`: **on-demand detail reads.** The poll loop only enriches listings it is about to alert on, so 286 live rows had never had a detail page read. Opening a car now reads it once, on the spot (throttled to one read per 2 s, serialized, 8 s timeout, single retry), and never again; a page already in `detail_gz` is re-parsed with no request. A refused read still renders the card with its unknowns. Verified live: one real read returned miles 106,204, posted 2026-11-29, clean title, 11 attributes and a photo. (`079ad49`, deployed)
 - [x] `fix(market)`: a car page fell back to `first_seen` when `posted_at` was missing, so an unenriched listing read "listed 0d ago" regardless of its real age — the owner caught a nine-day-old car reported as new. **142 of 213 in-budget cars have no posted date**, so this was the majority case. The page now prints `listed unknown` plus a separate `seen` line (the Age page's existing first-seen convention), and "today" instead of "0d ago". (`7b8d98a`, deployed 2026-12-02)
 
 ### Sprint 9 risks
