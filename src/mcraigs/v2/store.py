@@ -71,6 +71,22 @@ CREATE TABLE IF NOT EXISTS watch_hits (
 );
 CREATE INDEX IF NOT EXISTS idx_hits_watch ON watch_hits (watch_name);
 
+-- Append-only trail of what each watch asked for, and when. `watches` holds
+-- the current version only; editing keywords would otherwise destroy the old
+-- query forever, so every change writes a new row instead of overwriting.
+CREATE TABLE IF NOT EXISTS watch_history (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    watch_name  TEXT NOT NULL,
+    url         TEXT NOT NULL,
+    keywords    TEXT,
+    max_price   INTEGER,
+    max_miles   INTEGER,
+    reason      TEXT NOT NULL,
+    changed_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_history_watch
+    ON watch_history (watch_name, changed_at);
+
 CREATE TABLE IF NOT EXISTS poll_health (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
     watch_name   TEXT NOT NULL,
@@ -262,6 +278,44 @@ def count_for_watch(conn: sqlite3.Connection, watch_name: str) -> int:
     return conn.execute(
         "SELECT COUNT(*) FROM watch_hits WHERE watch_name = ?", (watch_name,)
     ).fetchone()[0]
+
+
+def record_watch_version(
+    conn: sqlite3.Connection,
+    watch_name: str,
+    url: str,
+    keywords: str | None,
+    max_price: int | None,
+    max_miles: int | None,
+    reason: str,
+    now: str | None = None,
+) -> None:
+    """Append one row to `watch_history`: what this watch asked for, and when.
+
+    Nothing in the store ever updates or deletes history rows - a keyword edit
+    overwrites `watches.url`, so without this the previous query is gone for
+    good and old hits can no longer be attributed to the search that found
+    them. `reason` is created / limits / keywords / renamed.
+    """
+    conn.execute(
+        "INSERT INTO watch_history"
+        " (watch_name, url, keywords, max_price, max_miles, reason, changed_at)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (watch_name, url, keywords, max_price, max_miles, reason, now or utcnow_iso()),
+    )
+    conn.commit()
+
+
+def watch_versions(conn: sqlite3.Connection, watch_name: str) -> list[dict]:
+    """This watch's changes, oldest first - the analysis trail for one search."""
+    return [
+        dict(row)
+        for row in conn.execute(
+            "SELECT watch_name, url, keywords, max_price, max_miles, reason, changed_at"
+            " FROM watch_history WHERE watch_name = ? ORDER BY id",
+            (watch_name,),
+        )
+    ]
 
 
 def set_listing_status(conn: sqlite3.Connection, listing_id: str, status: str) -> None:

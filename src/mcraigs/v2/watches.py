@@ -11,7 +11,7 @@ import re
 import sqlite3
 from dataclasses import dataclass
 
-from mcraigs.v2 import store
+from mcraigs.v2 import store, urlseed
 
 MAX_WATCHES = 5  # politeness cap: each watch costs ~64 list fetches/day at 10m cadence
 # Every button encodes the name (st:/wk:/mk:); 32 chars keeps the longest
@@ -69,6 +69,26 @@ def count_watches(conn: sqlite3.Connection) -> int:
     return conn.execute("SELECT COUNT(*) FROM watches").fetchone()[0]
 
 
+def _record_version(
+    conn: sqlite3.Connection,
+    name: str,
+    url: str,
+    max_price: int | None,
+    max_miles: int | None,
+    reason: str,
+) -> None:
+    """Append the version now live for `name` to the watch's history trail."""
+    store.record_watch_version(
+        conn,
+        name,
+        url,
+        urlseed.keywords_from_url(url),
+        max_price,
+        max_miles,
+        reason,
+    )
+
+
 def upsert_watch(
     conn: sqlite3.Connection,
     name: str,
@@ -78,11 +98,12 @@ def upsert_watch(
 ) -> bool:
     """Create or re-point a watch. True when it was created fresh."""
     name = validate_name(name)
-    if count_watches(conn) >= MAX_WATCHES and get_watch(conn, name) is None:
+    previous = get_watch(conn, name)
+    created = previous is None
+    if created and count_watches(conn) >= MAX_WATCHES:
         raise ValueError(
             f"watch cap reached ({MAX_WATCHES}) - drop one first"
         )
-    created = get_watch(conn, name) is None
     now = store.utcnow_iso()
     conn.execute(
         "INSERT INTO watches (name, url, max_price, max_miles, created_at)"
@@ -93,17 +114,34 @@ def upsert_watch(
         (name, url, max_price, max_miles, now),
     )
     conn.commit()
+    if created:
+        _record_version(conn, name, url, max_price, max_miles, "created")
+    elif (previous.url, previous.max_price, previous.max_miles) != (
+        url,
+        max_price,
+        max_miles,
+    ):
+        # Re-tapping the same limits must not spam the trail: only a real
+        # change is recorded, and a changed query is what makes it "keywords".
+        changed_query = urlseed.keywords_from_url(previous.url) != urlseed.keywords_from_url(url)
+        _record_version(
+            conn, name, url, max_price, max_miles, "keywords" if changed_query else "limits"
+        )
     return created
 
 
 def set_budgets(
     conn: sqlite3.Connection, name: str, max_price: int | None, max_miles: int | None
 ) -> None:
+    """Store new limits; a real change joins the watch's history trail."""
+    watch = get_watch(conn, name)
     conn.execute(
         "UPDATE watches SET max_price = ?, max_miles = ? WHERE name = ?",
         (max_price, max_miles, name),
     )
     conn.commit()
+    if watch is not None and (watch.max_price, watch.max_miles) != (max_price, max_miles):
+        _record_version(conn, name, watch.url, max_price, max_miles, "limits")
 
 
 def set_paused(conn: sqlite3.Connection, name: str, paused: bool) -> None:
@@ -124,7 +162,15 @@ def rename_watch(conn: sqlite3.Connection, old: str, new: str) -> bool:
     conn.execute(
         "UPDATE watch_hits SET watch_name = ? WHERE watch_name = ?", (new, old)
     )
+    conn.execute(
+        "UPDATE watch_history SET watch_name = ? WHERE watch_name = ?", (new, old)
+    )
     conn.commit()
+    current = get_watch(conn, new)
+    if current is not None:
+        _record_version(
+            conn, new, current.url, current.max_price, current.max_miles, "renamed"
+        )
     return True
 
 

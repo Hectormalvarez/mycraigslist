@@ -92,6 +92,52 @@ def test_custom_input_parsers_and_url_rewrites():
     assert "radius" not in stripped
 
 
+def test_keyword_parsing_reads_and_normalizes_the_query_param():
+    assert urlseed.keywords_from_url("https://x.test/s?query=honda+civic&radius=50") == "honda civic"
+    assert urlseed.keywords_from_url("https://x.test/s?radius=50") is None
+
+    assert urlseed.parse_query_input("  Honda   Odyssey EX-L ") == "Honda Odyssey EX-L"
+    assert urlseed.parse_query_input("   ") is None
+    assert urlseed.parse_query_input("") is None
+    assert len(urlseed.parse_query_input("x" * 400)) == urlseed.MAX_KEYWORDS_CHARS
+
+
+def test_keyword_edit_rewrites_the_stored_url_only():
+    url = "https://austin.craigslist.org/search/cta?query=honda+civic&postal=78759"
+    value = urlseed.parse_query_input(" Honda  Odyssey EX-L ")
+    updated = urlseed.replace_params(url, query=value)
+    assert "query=Honda+Odyssey+EX-L" in updated
+    assert "postal=78759" in updated  # the area the owner chose survives
+    assert urlseed.keywords_from_url(updated) == "Honda Odyssey EX-L"
+
+
+def test_setup_card_shows_keywords_and_offers_editing_them():
+    seed = urlseed.Seed(
+        url="https://x.test/s?query=civic",
+        query="civic",
+        owner_only=False,
+        suggested_name="civic",
+    )
+    text, markup = cards.setup_card(seed, 10000, 120000)
+    assert "Keywords: civic" in text
+    flat = [b for row in markup["inline_keyboard"] for b in row]
+    assert any(b.get("callback_data", "").endswith(":q:c") for b in flat)
+    assert all(len(b.get("callback_data", "")) <= 64 for b in flat)
+    # a 32-char name is the worst case the cap allows
+    long_seed = urlseed.Seed(
+        url="https://x.test/s?query=civic",
+        query="civic",
+        owner_only=False,
+        suggested_name="c" * watches.MAX_NAME_CHARS,
+    )
+    _, long_markup = cards.setup_card(long_seed, 12000, 140000)
+    assert all(
+        len(b.get("callback_data", "")) <= 64
+        for row in long_markup["inline_keyboard"]
+        for b in row
+    )
+
+
 def write_settings(tmp_path, toml):
     path = tmp_path / "settings.toml"
     path.write_text(toml)
@@ -263,3 +309,43 @@ def test_bridge_wires_offline(tmp_path):
     bridge = Bridge(s, conn)
     handlers = bridge.app.handlers[0]
     assert len(handlers) >= 5  # watches/start, shortlist, text, callbacks
+
+
+def test_watch_history_keeps_every_version(tmp_path):
+    conn = store.connect(tmp_path / "cars.db")
+    civic = "https://x.test/s?query=honda+civic"
+    watches.upsert_watch(conn, "civic", civic, 12000, 140000)
+    versions = store.watch_versions(conn, "civic")
+    assert [v["reason"] for v in versions] == ["created"]
+    assert versions[0]["keywords"] == "honda civic"
+
+    # re-tapping the same card is not a change, so it never spams the trail
+    watches.upsert_watch(conn, "civic", civic, 12000, 140000)
+    assert len(store.watch_versions(conn, "civic")) == 1
+
+    # a new keyword string is recorded, and the old query survives
+    odyssey = "https://x.test/s?query=honda+odyssey+ex-l"
+    watches.upsert_watch(conn, "civic", odyssey, 12000, 140000)
+    versions = store.watch_versions(conn, "civic")
+    assert [v["reason"] for v in versions] == ["created", "keywords"]
+    assert versions[0]["keywords"] == "honda civic"
+    assert versions[1]["keywords"] == "honda odyssey ex-l"
+
+    watches.set_budgets(conn, "civic", 9000, 140000)
+    assert store.watch_versions(conn, "civic")[-1]["reason"] == "limits"
+    watches.set_budgets(conn, "civic", 9000, 140000)  # unchanged: no new row
+    assert len(store.watch_versions(conn, "civic")) == 3
+
+
+def test_watch_history_follows_a_rename_and_survives_a_drop(tmp_path):
+    conn = store.connect(tmp_path / "cars.db")
+    watches.upsert_watch(conn, "civic", "https://x.test/s?query=civic", 12000, 140000)
+    assert watches.rename_watch(conn, "civic", "hatch")
+    assert [v["reason"] for v in store.watch_versions(conn, "hatch")] == [
+        "created",
+        "renamed",
+    ]
+    assert store.watch_versions(conn, "civic") == []
+
+    watches.delete_watch(conn, "hatch")
+    assert len(store.watch_versions(conn, "hatch")) == 2  # dropped, not erased

@@ -258,6 +258,21 @@ class Bridge:
                 await self._reply(context, "Send a mileage, like 120k or 120000.")
                 return
             seed = dataclasses.replace(seed, max_miles=value)
+        elif field == "query":
+            value = urlseed.parse_query_input(text)
+            if value is None:
+                await self._reply(
+                    context, "Send at least one keyword - a make and model, like honda odyssey ex-l."
+                )
+                return
+            # The URL is the only place the search's words live, so editing
+            # keywords *is* rewriting the `query` param; the old version stays
+            # in watch_history.
+            seed = dataclasses.replace(
+                seed,
+                query=value,
+                url=urlseed.replace_params(seed.url, query=value),
+            )
         else:  # area
             postal, radius = urlseed.parse_area_input(text)
             if postal is None and radius is None:
@@ -308,6 +323,17 @@ class Bridge:
             text, markup = cards.setup_card(seed, price, miles)
             await query.edit_message_text(text, reply_markup=markup)
             await query.answer()
+            return
+
+        if verb == "q":
+            if seed is None or seed.suggested_name != name:
+                await query.answer("This card expired - paste the URL again.")
+                return
+            self.pending_input = ("query", name)
+            await query.answer()
+            await query.message.reply_text(
+                "Send the keywords for this search - a make and model, like honda odyssey ex-l."
+            )
             return
 
         if verb == "a":

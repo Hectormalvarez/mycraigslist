@@ -79,7 +79,7 @@ def setup_card(seed: Seed, max_price: int | None, max_miles: int | None) -> tupl
     area = f"\u2022 Area: {', '.join(area_bits)}\n" if area_bits else ""
     text = (
         "\U0001f50d New watch detected\n"
-        f"\u2022 Query: {html.escape(seed.query)}{owner}\n"
+        f"\u2022 Keywords: {html.escape(seed.query)}{owner}\n"
         f"{area}"
         f"\u2022 Name: {seed.suggested_name}\n"
         f"\u2022 Budget: \u2264{_money(max_price)} \u00b7 \u2264{_miles(max_miles)}\n"
@@ -111,6 +111,7 @@ def setup_card(seed: Seed, max_price: int | None, max_miles: int | None) -> tupl
             area_row,
             [
                 {"text": "\u2705 Start Watching", "callback_data": f"{prefix}:go"},
+                {"text": "\U0001f50e Keywords", "callback_data": f"{prefix}:q:c"},
                 {"text": "\u270f\ufe0f Rename", "callback_data": f"{prefix}:rn"},
             ],
         ]

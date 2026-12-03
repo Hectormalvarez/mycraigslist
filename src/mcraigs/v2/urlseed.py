@@ -58,6 +58,18 @@ def category_from_url(url: str) -> str | None:
     return None
 
 
+def keywords_from_url(url: str) -> str | None:
+    """The free-text keywords a watch URL searches for, or None.
+
+    Craigslist keeps the search box's words in the `query` param; this is the
+    one field the owner can rewrite from the chat, so it is read back out of
+    the stored URL rather than kept in a second place.
+    """
+    parsed = urlparse(url)
+    value = dict(parse_qsl(parsed.query, keep_blank_values=True)).get("query", "")
+    return re.sub(r"\s+", " ", value).strip() or None
+
+
 def replace_params(url: str, **updates: str | None) -> str:
     """Set/replace query params on a seed URL; None removes a key."""
     parsed = urlparse(url)
@@ -95,6 +107,20 @@ def parse_area_input(text: str) -> tuple[str | None, int | None]:
     if match:
         return None, int(match.group(1))
     return None, None
+
+
+MAX_KEYWORDS_CHARS = 120
+
+
+def parse_query_input(text: str) -> str | None:
+    """Free text -> the keywords Craigslist's search box would receive.
+
+    '  Honda   Odyssey EX-L ' -> 'Honda Odyssey EX-L'. Empty or whitespace-only
+    input returns None so the caller can ask again instead of wiping a search.
+    Capped because the whole thing rides in a URL.
+    """
+    value = re.sub(r"\s+", " ", text or "").strip()
+    return value[:MAX_KEYWORDS_CHARS] or None
 
 
 def find_seed(text: str, existing_names: set[str]) -> Seed | None:
