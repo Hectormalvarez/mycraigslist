@@ -42,6 +42,7 @@ def find_seed(text: str, existing_names: set[str]) -> Seed | None:
     if raw is None:
         return None
     parsed = urlparse(raw)
+    original = dict(parse_qsl(parsed.query, keep_blank_values=True))
     kept = [(k, v) for k, v in parse_qsl(parsed.query, keep_blank_values=True)
             if k not in BUDGET_PARAMS]
     params = dict(kept)
@@ -60,7 +61,7 @@ def find_seed(text: str, existing_names: set[str]) -> Seed | None:
         suffix += 1
 
     def _int_param(key: str) -> int | None:
-        value = params.get(key, "").strip()
+        value = original.get(key, "").strip()
         return int(value) if value.isdigit() else None
 
     return Seed(
