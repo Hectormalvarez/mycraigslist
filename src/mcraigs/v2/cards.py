@@ -18,6 +18,31 @@ RADIUS_PRESETS = (25, 50, 100)
 NONE = "x"  # callback-data encoding for "no limit"
 
 
+def _pair(low: int, high: int) -> tuple[int, int]:
+    return low, high
+
+
+def price_choices(current: int | None) -> tuple[int, int]:
+    """Lower/higher around the current cap: ±$2,000, floor $500."""
+    if current is None:
+        return _pair(8000, 12000)
+    return max(500, current - 2000), current + 2000
+
+
+def miles_choices(current: int | None) -> tuple[int, int]:
+    """Lower/higher around the current ceiling: ±20k, floor 10k."""
+    if current is None:
+        return _pair(100000, 140000)
+    return max(10000, current - 20000), current + 20000
+
+
+def radius_choices(current: int | None) -> tuple[int, int]:
+    """Lower/higher around the current radius: ±25 mi, floor 5."""
+    if current is None:
+        return _pair(25, 50)
+    return max(5, current - 25), current + 25
+
+
 def _money(value: int | None) -> str:
     return f"${value:,}" if value else "any"
 
@@ -61,30 +86,24 @@ def setup_card(seed: Seed, max_price: int | None, max_miles: int | None) -> tupl
         "Tap to set limits or activate:"
     )
     prefix = f"st:{seed.suggested_name}:{_encode(max_price)}:{_encode(max_miles)}"
+    low_price, high_price = price_choices(max_price)
     price_row = [
-        {
-            "text": ("\u2713 " if p == max_price else "") + f"\U0001f4b0 {_money(p)}",
-            "callback_data": f"{prefix}:p:{_encode(p)}",
-        }
-        for p in PRICE_PRESETS
+        {"text": f"\U0001f4b0 {_money(low_price)}", "callback_data": f"{prefix}:p:{low_price}"},
+        {"text": f"\U0001f4b0 {_money(high_price)}", "callback_data": f"{prefix}:p:{high_price}"},
+        {"text": "\u270f\ufe0f Other $", "callback_data": f"{prefix}:p:c"},
     ]
-    price_row.append({"text": "\u270f\ufe0f Other $", "callback_data": f"{prefix}:p:c"})
+    low_miles, high_miles = miles_choices(max_miles)
     miles_row = [
-        {
-            "text": ("\u2713 " if m == max_miles else "") + f"\U0001f6e3\ufe0f {_miles(m)}",
-            "callback_data": f"{prefix}:m:{_encode(m)}",
-        }
-        for m in MILES_PRESETS
+        {"text": f"\U0001f6e3\ufe0f {_miles(low_miles)}", "callback_data": f"{prefix}:m:{low_miles}"},
+        {"text": f"\U0001f6e3\ufe0f {_miles(high_miles)}", "callback_data": f"{prefix}:m:{high_miles}"},
+        {"text": "\u270f\ufe0f Other mi", "callback_data": f"{prefix}:m:c"},
     ]
-    miles_row.append({"text": "\u270f\ufe0f Other mi", "callback_data": f"{prefix}:m:c"})
+    low_radius, high_radius = radius_choices(seed.radius_miles)
     area_row = [
-        {
-            "text": ("\u2713 " if seed.radius_miles == r else "") + f"r {r} mi",
-            "callback_data": f"{prefix}:a:{r}",
-        }
-        for r in RADIUS_PRESETS
+        {"text": f"r {low_radius} mi", "callback_data": f"{prefix}:a:{low_radius}"},
+        {"text": f"r {high_radius} mi", "callback_data": f"{prefix}:a:{high_radius}"},
+        {"text": "\u270f\ufe0f Area", "callback_data": f"{prefix}:a:c"},
     ]
-    area_row.append({"text": "\u270f\ufe0f Area", "callback_data": f"{prefix}:a:c"})
     return text, {
         "inline_keyboard": [
             price_row,

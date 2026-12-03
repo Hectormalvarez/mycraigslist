@@ -73,10 +73,8 @@ def test_setup_card_rows_end_with_custom_entries():
     assert rows[0][-1]["callback_data"].endswith(":p:c")
     assert rows[1][-1]["callback_data"].endswith(":m:c")
     assert rows[2][-1]["callback_data"].endswith(":a:c")
-    assert any(
-        b["callback_data"].endswith(":a:50") and b["text"].startswith("\u2713")
-        for b in rows[2]
-    )
+    # radius 50 -> lower 25 / higher 75 around it
+    assert [b["callback_data"].rsplit(":", 1)[-1] for b in rows[2][:2]] == ["25", "75"]
 
 
 def test_custom_input_parsers_and_url_rewrites():
@@ -124,14 +122,19 @@ def test_settings_missing_token_rejected(tmp_path):
         settings_mod.load_settings(write_settings(tmp_path, toml))
 
 
-def test_setup_card_marks_choice_and_callbacks_are_small():
+def test_setup_card_is_lower_higher_custom_per_row():
     seed = urlseed.Seed(
         url="u", query="honda civic", owner_only=True, suggested_name="honda-civic"
     )
-    text, markup = cards.setup_card(seed, 12000, 120000)
+    text, markup = cards.setup_card(seed, 10000, 120000)
     assert "honda civic" in text and "owner only" in text
-    flat = [b for row in markup["inline_keyboard"] for b in row]
-    assert len([b for b in flat if b["text"].startswith("\u2713")]) == 2  # both marked
+    rows = markup["inline_keyboard"]
+    assert [len(row) for row in rows[:3]] == [3, 3, 3]  # lower, higher, custom
+    assert rows[0][0]["callback_data"].endswith(":p:8000")
+    assert rows[0][1]["callback_data"].endswith(":p:12000")
+    assert rows[1][0]["callback_data"].endswith(":m:100000")
+    assert rows[1][1]["callback_data"].endswith(":m:140000")
+    flat = [b for row in rows for b in row]
     assert all(len(b.get("callback_data", "")) <= 64 for b in flat)
     verbs = [b["callback_data"].rsplit(":", 1)[-1] for b in flat]
     assert "go" in verbs and "rn" in verbs
