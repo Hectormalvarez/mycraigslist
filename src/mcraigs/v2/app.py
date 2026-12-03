@@ -40,7 +40,9 @@ def run(settings_path: str | None = None) -> None:
     async def send(text: str, markup=None, photo_url: str | None = None) -> None:
         # Alerts land in the same single message as everything else: a new car
         # replaces the card on screen instead of stacking above it.
-        await holder["bridge"].live.show(text, markup, photo_url=photo_url)
+        await holder["bridge"].live.show(
+            text, markup, photo_url=photo_url, view="alert"
+        )
 
     manager = WatchManager(settings, conn, send)
 
@@ -52,6 +54,9 @@ def run(settings_path: str | None = None) -> None:
 
     bridge = telegram_ui.Bridge(settings, conn, on_watch_created=on_watch_created)
     holder["bridge"] = bridge
+    # A poll that lands refreshes the dashboard the owner is looking at - and
+    # never replaces a car page they are reading.
+    manager.on_cycle = bridge.refresh_dashboard
     holder["app"] = bridge.app
 
     bridge_post_init = bridge.app.post_init

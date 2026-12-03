@@ -55,6 +55,7 @@ class WatchManager:
         rng: random.Random | None = None,
         quiet_check: Callable[[], bool] | None = None,
         next_wait: Callable[[random.Random], float] = scraper.next_wait_seconds,
+        on_cycle: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         self.settings = settings
         self.conn = conn
@@ -67,6 +68,9 @@ class WatchManager:
                 datetime.now().hour, settings.quiet_start, settings.quiet_end
             )
         )
+        # Called after a poll cycle: the dashboard is a snapshot, and the one
+        # card on screen should not keep a timestamp from an hour ago.
+        self.on_cycle = on_cycle
         self.tasks: dict[str, asyncio.Task] = {}
         self._outbox_task: asyncio.Task | None = None
         self._client: httpx.AsyncClient | None = None
@@ -119,7 +123,17 @@ class WatchManager:
                         raise
                     except Exception:  # noqa: BLE001
                         log.exception("shortlist check failed; continuing")
+            await self._after_cycle()
             await asyncio.sleep(self._sleep_seconds())
+
+    async def _after_cycle(self) -> None:
+        """Tell the UI a poll landed, so a dashboard can redraw itself."""
+        if self.on_cycle is None:
+            return
+        try:
+            await self.on_cycle()
+        except Exception:  # noqa: BLE001 - a redraw must never stop polling
+            log.exception("post-cycle hook failed; polling continues")
 
     def _sleep_seconds(self) -> float:
         """How long this cycle sleeps, stretched by how many searches are live.

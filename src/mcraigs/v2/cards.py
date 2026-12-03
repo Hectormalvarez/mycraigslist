@@ -80,7 +80,9 @@ def _stamp(moment: datetime | None = None) -> str:
     now = moment or datetime.now()
     # Always the bot's own zone: a UTC moment handed in here must not render as
     # UTC, or two cards on one screen would disagree about when "now" is.
-    return f"as of {now.astimezone().strftime('%Y-%m-%d %H:%M %Z')}"
+    # Seconds, because a dashboard whose stamp only moves every minute cannot
+    # answer the one question a Refresh button is asked: did that do anything?
+    return f"as of {now.astimezone().strftime('%Y-%m-%d %H:%M:%S %Z')}"
 
 
 def setup_card(seed: Seed, max_price: int | None, max_miles: int | None) -> tuple[str, dict]:
