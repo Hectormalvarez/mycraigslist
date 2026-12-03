@@ -28,9 +28,15 @@ search configuration lives in any file.
   budgets are buttons, not syntax. Hardcoded budget params in the URL are
   stripped; your query and filters stay. The card's `🔎 Keywords` button edits
   the search's words in place — zip, radius and every other filter survive, and
-  each version lands in `watch_history`.
+  each version lands in `watch_history`. `👤 Owner / 🏪 Dealer / 👥 Anyone`
+  filters who is listing, also in place.
+- **One message** — the bot keeps a single card alive and edits it in place, so
+  the chat never fills with stale keyboards. `/home` (or `/start`) is the
+  dashboard: pool size, cars added today, shortlisted, poll age, one line per
+  search, and every way in. Every card carries `🏠 Home`.
 - **Alert cards** — photo (when Craigslist allows hotlinking), price, miles,
-  `📉` drop badge, watch label; buttons: Open · Shortlist · Hide.
+  `📉` drop badge, watch label; buttons: Open · Shortlist · Hide. A burst of new
+  cars arrives as **one** card listing them, with a button per car.
 - **`/watches`** — live dashboard: per-search budgets, `seen` / `in budget` /
   `active` counts, a `📊 Market` button, Pause / Edit Limits / Drop.
 - **`/market`** — one search's pool right now: price bands, model years, makes,
