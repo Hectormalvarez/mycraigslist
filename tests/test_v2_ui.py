@@ -161,15 +161,6 @@ def test_watches_card_rows_and_toggle(tmp_path):
     assert "No watches yet" in cards.watches_card([])[0]
 
 
-def test_watches_card_still_renders_a_bare_seen_count(tmp_path):
-    """Transitional: the dashboard passed an int before stats existed."""
-    conn = store.connect(tmp_path / "cars.db")
-    watches.upsert_watch(conn, "civic", "https://x.test/c", 12000, 140000)
-    items = [(w, 34) for w in watches.list_watches(conn)]
-    text, _ = cards.watches_card(items)
-    assert "34 seen" in text and "in budget" not in text
-
-
 def test_alert_card_drop_badge_and_triage_swap():
     listing = {
         "listing_id": "A",
@@ -239,6 +230,31 @@ def test_market_scope_needs_exactly_one_watch(tmp_path):
     assert bridge._market_scope() == "civic"
     watches.upsert_watch(conn, "trucks", "https://x.test/t", 20000, None)
     assert bridge._market_scope() is None  # ambiguous: the chooser decides
+
+
+def test_watches_view_uses_the_same_stats_as_the_market(tmp_path):
+    s = settings_mod.load_settings(write_settings(tmp_path, MINIMAL))
+    conn = store.connect(tmp_path / "cars.db")
+    watches.upsert_watch(conn, "civic", "https://x.test/c", 12000, 140000)
+    now = store.utcnow_iso()
+    conn.execute(
+        "INSERT INTO listings (listing_id, first_seen, last_seen, title, price,"
+        " miles, location, url, year, raw_json) VALUES (?,?,?,?,?,?,?,?,?,?)",
+        ("c1", now, now, "2012 Honda Civic", 6000, 100000, "austin",
+         "https://x.test/c1", 2012, "{}"),
+    )
+    conn.execute(
+        "INSERT INTO watch_hits (listing_id, watch_name, first_hit_at, last_hit_at)"
+        " VALUES (?,?,?,?)",
+        ("c1", "civic", now, now),
+    )
+    conn.commit()
+
+    bridge = Bridge(s, conn)
+    text, markup = bridge._watches_view()
+    assert "1 seen" in text and "1 in budget" in text and "1 active" in text
+    assert markup["inline_keyboard"][0][1]["callback_data"] == "mk:civic:overview"
+    assert bridge._market_items()[0][1]["in_budget"] == 1
 
 
 def test_bridge_wires_offline(tmp_path):

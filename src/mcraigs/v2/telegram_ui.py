@@ -103,8 +103,8 @@ class Bridge:
         )
 
     def _watches_view(self) -> tuple[str, dict]:
-        items = [(w, store.count_for_watch(self.conn, w.name)) for w in watches.list_watches(self.conn)]
-        return cards.watches_card(items)
+        """One row per watch, counted the same way /market counts its pool."""
+        return cards.watches_card(self._market_items())
 
     async def cmd_watches(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not self._is_owner(update):
