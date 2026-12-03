@@ -1,0 +1,10 @@
+# Blank issues stay off: the repo has one template, and the two links below
+# answer most of what a blank issue would have asked.
+blank_issues_enabled: false
+contact_links:
+  - name: "Why does it work this way?"
+    url: "https://github.com/Hectormalvarez/mycraigslist/tree/main/docs/decisions"
+    about: "15 ADRs - the polling cadence, the flow registry, the v2 store shape."
+  - name: "What is planned next?"
+    url: "https://github.com/Hectormalvarez/mycraigslist/blob/main/tasks/backlog.md"
+    about: "The backlog, with the reasons each item is parked."

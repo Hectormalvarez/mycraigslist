@@ -1,0 +1,21 @@
+version: 2
+
+# Weekly, grouped, quiet: this is a personal app, not a library, so one PR per
+# ecosystem is reviewable in a coffee break. `python-telegram-bot` is pinned to
+# a major in pyproject.toml - Dependabot respects that pin, and a major bump has
+# to be a deliberate change (the whole UI surface is PTB 22).
+updates:
+  - package-ecosystem: pip
+    directory: "/"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      python:
+        patterns: ["*"]
+
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 3
