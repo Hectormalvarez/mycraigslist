@@ -507,6 +507,34 @@ def note_gone_checked(
     set_meta(conn, f"gone:checked:{listing_id}", when or utcnow_iso())
 
 
+def prev_prices(conn: sqlite3.Connection, listing_ids: list[str]) -> dict[str, int]:
+    """`prev_price` for a whole screen of cars, in one query.
+
+    A car list draws eight cards at once; asking `prev_price` eight times is
+    eight round trips for a badge. Same rule as the single-row helper - the
+    most recent snapshot that differs from the current price - and no entry
+    at all when the price never moved, so a caller can read a missing key as
+    "no drop" rather than as "not looked up".
+    """
+    if not listing_ids:
+        return {}
+    marks = ",".join("?" * len(listing_ids))
+    rows = conn.execute(
+        f"SELECT s.listing_id, s.price, l.price AS cur_price"  # noqa: S608
+        f" FROM listing_snapshots s JOIN listings l ON l.listing_id = s.listing_id"
+        f" WHERE s.listing_id IN ({marks})"
+        f" ORDER BY s.seen_at DESC, s.rowid DESC",
+        listing_ids,
+    ).fetchall()
+    previous: dict[str, int] = {}
+    for row in rows:
+        if row["listing_id"] in previous:
+            continue  # an older snapshot never beats a newer one
+        if row["price"] is not None and row["price"] != row["cur_price"]:
+            previous[row["listing_id"]] = row["price"]
+    return previous
+
+
 def prev_price(conn: sqlite3.Connection, listing_id: str) -> int | None:
     """The most recent recorded price that differs from the current one.
 

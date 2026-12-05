@@ -190,6 +190,20 @@ def test_prev_price_drop_math(tmp_path) -> None:
     assert store.prev_price(conn, "A") == 13200  # stable
 
 
+def test_prev_prices_batches_a_whole_screen_in_one_pass(tmp_path) -> None:
+    """Eight cards, one query - and the same answer as the single-row helper."""
+    conn = store.connect(tmp_path / "cars.db")
+    store.upsert_listings(conn, [row("A", 13200), row("B", 8000)])
+    store.upsert_listings(conn, [row("A", 12000)])  # A drops, B never moves
+
+    assert store.prev_prices(conn, ["A", "B"]) == {"A": 13200}  # no key = no drop
+    assert store.prev_prices(conn, ["A"]) == {"A": store.prev_price(conn, "A")}
+    assert store.prev_prices(conn, []) == {}  # an empty screen never queries
+
+    store.upsert_listings(conn, [row("A", 11000)])  # a second cut
+    assert store.prev_prices(conn, ["A"]) == {"A": 12000}  # newest, not oldest
+
+
 def test_outbox_dedupe_retry_and_gave_up(tmp_path) -> None:
     conn = store.connect(tmp_path / "cars.db")
     assert outbox.queue_alert(conn, "A", "telegram", "car A") is True

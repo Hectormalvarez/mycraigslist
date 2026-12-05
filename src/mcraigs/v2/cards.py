@@ -976,6 +976,62 @@ def _car_nav(
     return {"inline_keyboard": rows}
 
 
+CAR_LINE = 34  # columns a phone shows inside <pre> before the text scrolls
+
+
+def _short(text: str | None, limit: int) -> str:
+    """Trim to `limit` characters with an ellipsis; never raises on None."""
+    raw = (text or "").strip()
+    return raw if len(raw) <= limit else raw[: limit - 1] + "\u2026"
+
+
+def _facts_line(prefix: str, bits: list[str], limit: int = CAR_LINE) -> str:
+    """One line of facts, trimmed to `limit` columns without losing the tail.
+
+    Only the first bit is unbounded (a Craigslist location can run 40 chars),
+    so when the line overflows it is the location that shrinks: the age and the
+    drop after it are the facts a buyer scans for, and dropping them would make
+    two cards from the same search show different data.
+    """
+    text = prefix + " \u00b7 ".join(bit for bit in bits if bit)
+    if len(text) <= limit:
+        return text
+    head, rest = bits[0], [bit for bit in bits[1:] if bit]
+    keep = limit - len(prefix) - sum(len(bit) + 3 for bit in rest) - 1
+    if keep >= 4:
+        return prefix + " \u00b7 ".join([head[: keep - 1] + "\u2026", *rest])
+    return prefix + " \u00b7 ".join(rest)
+
+
+def _car_facts(car: dict, flow=None) -> tuple[str, str]:
+    """The two fact lines under a listing's name - the same shape on every card.
+
+    A missing fact is *said*, not omitted: `mi n/a` is the difference between
+    "we never read this page" and "this car has no odometer", and a card that
+    silently loses a field reads as a different card from the one above it.
+    Mileage and model year are car facts, so a furniture or bike flow drops the
+    two fields instead of printing `n/a` twice (ADR-016's flow rule).
+    Price keeps its dollars (`$1,195`, never `$1.2k`): two cars a few hundred
+    apart must not look identically priced on a deal list.
+    """
+    flow = flow or flows.CARS
+    price, miles, year = car.get("price"), car.get("miles"), car.get("year")
+    facts = [_money(price) if price is not None else "price n/a"]
+    if not flow.money_only:
+        facts += [
+            f"{miles // 1000}k mi" if miles else "mi n/a",
+            str(year) if year else "yr n/a",
+        ]
+    extras = [_short(car.get("location"), 22)]
+    hours = car.get("age_hours")
+    if hours is not None:
+        extras.append(_age_label(hours))
+    previous = car.get("prev_price")
+    if previous and price is not None and previous > price:
+        extras.append(f"\u2193 {_money(previous - price)}")
+    return _facts_line("   ", facts), _facts_line("   ", extras)
+
+
 def car_list_card(data: dict) -> tuple[str, dict]:
     """The pool as individual cars: eight per screen, numbered, newest first."""
     cohort, cars = data["cohort"], data["cars"]
@@ -994,15 +1050,10 @@ def car_list_card(data: dict) -> tuple[str, dict]:
         )
     lines: list[str] = []
     for number, car in enumerate(cars["items"], start=1):
-        raw = car["title"] or ""
-        title = raw[:34] if len(raw) <= 34 else raw[:33] + "\u2026"
-        lines.append(f"{number}. {html.escape(title)}")
-        bits = [_k(car["price"])]
-        if car["miles"]:
-            bits.append(f"{car['miles'] // 1000}k mi")
-        if car["year"]:
-            bits.append(str(car["year"]))
-        lines.append("   " + " \u00b7 ".join(bits))
+        # A name is what it is: 34 characters, the width this list has always
+        # cut titles at, rather than a 31-char stub to pay for the "1. " prefix.
+        lines.append(f"{number}. {html.escape(_short(car['title'], CAR_LINE))}")
+        lines.extend(line for line in _car_facts(car, flow) if line.strip())
     text = _pre(head, lines)
     return text, _car_nav(cars, watch, cars["items"], flow)
 

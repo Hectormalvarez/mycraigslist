@@ -223,8 +223,9 @@ def load_cohort(
         rows = [
             dict(row)
             for row in conn.execute(
-                "SELECT listing_id, title, price, miles, year, posted_at, first_seen,"
-                " last_seen, url, seller_type, title_status, category, removed_at"
+                "SELECT listing_id, title, price, miles, location, year, posted_at,"
+                " first_seen, last_seen, url, seller_type, title_status, category,"
+                " removed_at"
                 " FROM listings"
             )
         ]
@@ -236,9 +237,9 @@ def load_cohort(
         rows = [
             dict(row)
             for row in conn.execute(
-                "SELECT l.listing_id, l.title, l.price, l.miles, l.year, l.posted_at,"
-                " l.first_seen, l.last_seen, l.url, l.seller_type, l.title_status,"
-                " l.category, l.removed_at, h.last_hit_at"
+                "SELECT l.listing_id, l.title, l.price, l.miles, l.location, l.year,"
+                " l.posted_at, l.first_seen, l.last_seen, l.url, l.seller_type,"
+                " l.title_status, l.category, l.removed_at, h.last_hit_at"
                 " FROM watch_hits h JOIN listings l ON l.listing_id = h.listing_id"
                 " WHERE h.watch_name = ?"
                 + (" AND h.last_hit_at >= ?" if since else ""),
@@ -366,10 +367,9 @@ def band_width_for(flow: flows.Flow, max_price: int | None, rows: list[dict]) ->
 
     A car flow names its own width (2,000) because that is what its dashboard
     has always cut with, and re-cutting it would move every band the owner
-    knows. Everything else derives one: six bands across the watch's own budget
-    when it has one - which is stable between polls, so a band index stored in
-    a callback keeps meaning the same prices - and across the pool's p90 when
-    it does not.
+    knows - including the band index a callback is already carrying. Everything
+    else derives one: six bands across the watch's own budget when it has one -
+    which is stable between polls - and across the pool's p90 when it does not.
     """
     if flow.band_width:
         return flow.band_width
@@ -377,6 +377,19 @@ def band_width_for(flow: flows.Flow, max_price: int | None, rows: list[dict]) ->
         return _nice_step(max_price / BANDS_TARGET)
     priced = sorted(row["price"] for row in rows if row["price"] is not None)
     return _nice_step((_pct(priced, 0.9) or 100) / BANDS_TARGET)
+
+
+def top_band(rows: list[dict], width: int) -> int | None:
+    """Top of the band the dearest car falls in; None when nothing is priced.
+
+    The ceiling a chart cuts to. A capped watch cuts at its own budget; an
+    uncapped pool used to cut at a hardcoded $12k, which left every dearer car
+    counted in "in budget" yet present in no band - so no tap could open it.
+    """
+    prices = [row["price"] for row in rows if row["price"]]
+    if not prices:
+        return None
+    return -(-max(prices) // width) * width
 
 
 # ---- cars: the pool as individual listings, not as a distribution ----------
@@ -444,6 +457,26 @@ def cars_page(
         "band": band,
         "label": band_label(band, width) if band is not None else "all prices",
     }
+
+
+def _with_card_facts(conn, items: list[dict], now: datetime) -> list[dict]:
+    """Attach the two facts a card shows but a cohort row does not carry.
+
+    The price drop lives in `listing_snapshots` and the age is a subtraction,
+    so both are computed for the eight rows on screen only - one batched query
+    for the whole screen, never one per card. A missing drop stays absent
+    rather than becoming 0: "never dropped" and "not looked up" are different
+    facts, and only the card decides how to say so.
+    """
+    previous = store.prev_prices(conn, [row["listing_id"] for row in items])
+    return [
+        {
+            **row,
+            "prev_price": previous.get(row["listing_id"]),
+            "age_hours": hours_since(row["posted_at"], now),
+        }
+        for row in items
+    ]
 
 
 def parse_car_token(token: str | None) -> tuple[int | None, int]:
@@ -868,6 +901,7 @@ def page_data(
     `watch` scopes the whole page to one search's pool and budget; `band` +
     `index` narrow the cars page to one price band and one screen of it.
     """
+    now = now or datetime.now(timezone.utc)
     cohort = load_cohort(conn, now=now, watch=watch)
     rows = cohort.rows
     # The page rides along: an empty page must still know which page it is, or
@@ -885,7 +919,12 @@ def page_data(
     # Charts and counts are computed for every page, not just Overview: a
     # callback naming a page this flow no longer has falls back to its first
     # page, and that renderer must find its data here instead of a KeyError.
-    ceiling = cohort.max_price or (12000 if cohort.flow.band_width else None)
+    # A pool nothing caps still has to be reachable from its own chart: a
+    # ceiling short of the dearest car leaves it counted in "in budget" while
+    # no band button can open it.
+    ceiling = cohort.max_price or (
+        top_band(rows, width) if cohort.flow.band_width else None
+    )
     payload["summary"] = price_summary(rows)
     payload["bands"] = price_bands(rows, width=width, ceiling=ceiling)
     payload["health"] = {
@@ -896,7 +935,11 @@ def page_data(
     }
 
     if page in ("car", "items"):
-        payload["cars"] = cars_page(rows, band=band, index=index, width=width)
+        cars = cars_page(rows, band=band, index=index, width=width)
+        # Only the eight rows on screen are decorated, in one query: the drop
+        # and the age are what turns a row into a card.
+        cars["items"] = _with_card_facts(conn, cars["items"], now)
+        payload["cars"] = cars
     elif page == "years":
         payload["years"] = year_profile(rows)
     elif page == "makes":

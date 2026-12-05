@@ -862,6 +862,114 @@ def test_the_unscoped_pool_still_reaches_its_cars(conn):
     assert car_markup["inline_keyboard"][-1][0]["callback_data"] == "cr:-:b2p0"
 
 
+# ---- a car card: the same facts on every card ------------------------------
+
+
+def fact_lines(text: str) -> list[str]:
+    """The indented fact lines of a car list - the ones under each name.
+
+    The `<pre>` tag rides on the first and last line, so it is stripped before
+    measuring: a column count is about what the owner reads.
+    """
+    body = text.replace("<pre>", "").replace("</pre>", "")
+    return [line for line in body.splitlines() if line.startswith("   ")]
+
+
+def test_a_car_card_keeps_the_sellers_exact_price(conn):
+    """$1,195 and $1,240 are different cars; "$1.2k" twice is not a deal list."""
+    add(conn, "p1", "2005 Honda Civic LX", 1195, year=2005, posted_at=ts(5))
+    add(conn, "p2", "2006 Honda Civic EX", 1240, year=2006, posted_at=ts(4))
+    watch(conn, "civic", 12000)
+    for lid in ("p1", "p2"):
+        hit(conn, lid, "civic")
+
+    text = cards.car_list_card(
+        market.page_data(conn, "car", now=NOW, watch="civic", band=0)
+    )[0]
+    assert "$1,195" in text and "$1,240" in text  # dollars, not tenths of a k
+    assert "$1.2k" not in text and "$1.1k" not in text
+
+
+def test_a_card_never_read_in_detail_says_mi_na_instead_of_nothing(conn):
+    """A field that silently disappears makes two cards look different."""
+    add(conn, "bare", "2005 Honda Civic LX", 1195, year=2005, posted_at=ts(5))
+    add(conn, "full", "2006 Honda Civic EX", 1240, miles=181000, year=2006, posted_at=ts(4))
+    watch(conn, "civic", 12000)
+    for lid in ("bare", "full"):
+        hit(conn, lid, "civic")
+
+    text = cards.car_list_card(
+        market.page_data(conn, "car", now=NOW, watch="civic", band=0)
+    )[0]
+    assert "mi n/a" in text  # we never read that page
+    assert "181k mi" in text  # we did read this one
+    assert len(fact_lines(text)) == 4  # two cards, each with both fact lines
+
+
+def test_a_car_card_carries_location_age_and_the_drop(conn):
+    add(conn, "c1", "2012 Honda Civic LX", 11500, miles=100000, year=2012, posted_at=ts(72))
+    conn.execute(
+        "INSERT INTO listing_snapshots (listing_id, seen_at, price) VALUES (?,?,?)",
+        ("c1", ts(96), 12000),
+    )
+    conn.commit()
+    watch(conn, "civic", 12000)
+    hit(conn, "c1", "civic")
+
+    text = cards.car_list_card(
+        market.page_data(conn, "car", now=NOW, watch="civic", band=5)
+    )[0]
+    assert "austin" in text  # where it is, from the search page
+    assert "3d" in text  # the seller's clock, not ours
+    assert "\u2193 $500" in text  # what it fell by
+
+
+def test_a_long_location_never_pushes_the_drop_off_the_card(conn):
+    add(conn, "c1", "2012 Honda Civic LX", 4000, miles=100000, year=2012, posted_at=ts(48))
+    conn.execute(
+        "UPDATE listings SET location = ? WHERE listing_id = 'c1'",
+        ("hercules, pinole, san pablo, el sobrante",),
+    )
+    conn.execute(
+        "INSERT INTO listing_snapshots (listing_id, seen_at, price) VALUES (?,?,?)",
+        ("c1", ts(72), 4500),
+    )
+    conn.commit()
+    watch(conn, "civic", 12000)
+    hit(conn, "c1", "civic")
+
+    # $4,000 sits in the 2-4k band: edges are (low, high], so never a guess.
+    lines = fact_lines(
+        cards.car_list_card(
+            market.page_data(
+                conn, "car", now=NOW, watch="civic", band=market.band_of(4000, 2000)
+            )
+        )[0]
+    )
+    assert all(len(line) <= cards.CAR_LINE for line in lines)  # a phone, not a scroll
+    assert any("\u2193 $500" in line for line in lines)  # the tail survived
+    assert any("\u2026" in line for line in lines)  # the location paid for it
+
+
+def test_an_uncapped_pool_can_reach_its_dearest_car(conn):
+    """$12k used to be the ceiling: a $60k car was counted but unopenable."""
+    add(conn, "cheap", "2005 Honda Civic", 6000, year=2005)
+    add(conn, "dear", "2020 Chevrolet Corvette", 60900, year=2020)
+
+    data = market.page_data(conn, "overview", now=NOW)  # no watch: no budget cap
+    assert sum(count for _, count in data["bands"]) == 2  # both cars are in a band
+    assert data["bands"][-1][0] == "60-62k"  # the top band reaches the dearest car
+
+    rows = market.load_cohort(conn, now=NOW).rows
+    assert market.top_band(rows, data["band_width"]) == 62000
+    assert market.top_band([{"price": None}], 2000) is None
+    top = len(data["bands"]) - 1  # the band whose button opens the $60k car
+    assert market.band_of(60900, 2000) == top
+    listed = market.page_data(conn, "car", now=NOW, band=top)["cars"]
+    assert [car["listing_id"] for car in listed["items"]] == ["dear"]
+
+
+
 def test_every_market_page_offers_a_way_home(conn):
     add(conn, "c1", "2012 Honda Civic", 6000, year=2012, miles=100000)
     watch(conn, "civic", 12000)
@@ -1033,6 +1141,17 @@ def test_the_items_page_lists_the_flow_and_can_refresh_itself(conn):
     buttons = calls(markup)
     assert any(cb.startswith("cr:furn:") for cb in buttons)
     assert "hm:home" in buttons and "wk:home" in buttons
+
+
+def test_an_item_card_never_prints_a_car_field_it_does_not_have(conn):
+    """A chair has no odometer and no model year, so it says neither."""
+    furniture_watch(conn)
+    text = cards.market_card(
+        "items", market.page_data(conn, "items", watch="furn", now=NOW)
+    )[0]
+    assert "mi n/a" not in text and "yr n/a" not in text
+    assert "$20" in text and "$480" in text  # exact prices, still dollars
+    assert all(len(line) <= cards.CAR_LINE for line in fact_lines(text))
 
 
 def test_the_list_refresh_keeps_its_band_and_page(conn):
