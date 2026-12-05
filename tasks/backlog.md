@@ -6,10 +6,11 @@
 > Rejected for now: public hosting (ToS boundary).
 
 ## Next (market tracker, 2026-12-03)
-- **Detail backfill** — 265 in-budget rows still have no mileage/dates because the
-  app only enriches rows it alerts on. Needs an operator script (the v1 one went
-  with the v2 rewrite) at ~0.3 req/s, resumable, so `/market` stops saying
-  "miles 311/452".
+- **Detail backfill — script shipped, sweep pending.** `scripts/backfill_details.py`
+  now fills the odometer, dates and attributes the poll never read: ~0.3 req/s,
+  resumable, idempotent, and it re-parses a stored page instead of re-fetching
+  one. `/market` cards show `mi n/a` until it is run against the live DB
+  (`docker exec -i mcraigs python - < scripts/backfill_details.py`).
 - **Comp hygiene** — a segment whose comps are themselves bait (a $3k median for
   2017 Traverses) still produces a plausible-looking pick. Scan `detail_gz` body
   text for financing/down-payment language and cluster reposts before trusting a
