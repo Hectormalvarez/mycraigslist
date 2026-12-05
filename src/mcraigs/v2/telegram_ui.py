@@ -35,6 +35,11 @@ from mcraigs.v2.settings import Settings
 log = logging.getLogger(__name__)
 
 ON_DEMAND_GAP = 2.0  # seconds between two on-demand detail reads
+# A band screen puts a fistful of unread cars on the glass at once, and the
+# poll will never read them (it only enriches rows it is about to alert on).
+# Three per tap bounds the cost by attention: a tap is a human action, reads
+# are spaced by ON_DEMAND_GAP, and the screen redraws once when they land.
+SCREEN_ENRICH = 3
 
 
 def market_target(args: list[str], scope: str | None) -> tuple[str | None, str | None]:
@@ -399,7 +404,7 @@ class Bridge:
         await self._render_market(query, text, markup, view=view)
         await query.answer()
 
-    async def _enrich_listing(self, listing_id: str) -> bool:
+    async def _enrich_listing(self, listing_id: str, *, throttle: bool = True) -> bool:
         """Fill a car's stored facts the first time it is opened.
 
         The poll loop only enriches listings it is about to alert on, so a row
@@ -409,7 +414,9 @@ class Bridge:
 
         A page we already hold is re-parsed instead of re-fetched (no request),
         rapid taps are throttled, reads are serialized, and a failure returns
-        False so the card still renders with its unknowns.
+        False so the card still renders with its unknowns. `throttle=False` is
+        for a screen sweep, which spaces its own reads rather than being cut
+        off by the gap that exists to stop one tap firing twice.
         """
         listing = store.get_listing(self.conn, listing_id)
         if listing is None:
@@ -427,7 +434,7 @@ class Bridge:
             )
             return True
         now = time.monotonic()
-        if now - self._last_detail_fetch < ON_DEMAND_GAP:
+        if throttle and now - self._last_detail_fetch < ON_DEMAND_GAP:
             return False  # a second tap in the same breath reuses the first read
         self._last_detail_fetch = now
         async with self._detail_lock, scraper.make_client(timeout=8.0) as client:
@@ -472,17 +479,59 @@ class Bridge:
         """`-` in a car callback means the unscoped pool, not a watch named '-'."""
         return None if watch in (None, cards.NO_WATCH) else watch
 
+    async def _enrich_screen(self, items: list[dict]) -> int:
+        """Read a few bare cards on the screen the owner is looking at.
+
+        Returns how many rows gained facts. Complete cards are skipped, a row
+        whose page we already hold is re-parsed for free, and the rest are
+        spaced by ON_DEMAND_GAP so a sweep never bursts requests. Bounded by
+        SCREEN_ENRICH: the next tap reads the next few, so browsing a band
+        fills it in without the bot ever fetching what nobody looked at.
+        """
+        bare = [
+            car
+            for car in items
+            if not (car.get("posted_at") and car.get("miles"))
+        ][:SCREEN_ENRICH]
+        filled = 0
+        for index, car in enumerate(bare):
+            listing_id = car["listing_id"]
+            offline = store.get_detail_html(self.conn, listing_id) is not None
+            if index and not offline:
+                await asyncio.sleep(ON_DEMAND_GAP)  # politeness: between reads
+            if await self._enrich_listing(listing_id, throttle=index == 0):
+                filled += 1
+        return filled
+
     async def _cars_callback(self, query, watch: str, token: str | None) -> None:
-        """`cr:<watch>:<band><page>` - one screen of individual cars."""
+        """`cr:<watch>:<band><page>` - one screen of individual cars.
+
+        The screen is drawn first from what is already stored, then a few of
+        its cards are read: a tap must never wait on the network for its own
+        answer. If a read filled a card and the owner is still on this exact
+        screen, it is redrawn once - the car page's rule, applied to a list.
+        """
         scope = self._car_scope(watch)
         if scope is not None and watches.get_watch(self.conn, scope) is None:
             await query.answer("That watch was dropped.")
             await self._show_market_chooser(query)
             return
         band, index = market.parse_car_token(token)
+        # The token rides in the view so a redraw after a read can never
+        # overwrite the band or page the owner has since moved to. "-" is the
+        # unscoped pool, the same token the callback namespace uses.
+        view = f"cr:{scope or cards.NO_WATCH}:{market.car_token(band, index)}"
         data = market.page_data(self.conn, "car", watch=scope, band=band, index=index)
         text, markup = cards.car_list_card(data)
-        await self._edit_market(query, text, markup, view=f"cr:{scope}")
+        await self._edit_market(query, text, markup, view=view)
+
+        if not await self._enrich_screen(data["cars"]["items"]):
+            return
+        if not self.live.showing(view):
+            return  # they moved on: never snap a reader back
+        data = market.page_data(self.conn, "car", watch=scope, band=band, index=index)
+        text, markup = cards.car_list_card(data)
+        await self._render_market(query, text, markup, view=view)
 
     async def _show_market_chooser(self, query) -> None:
         text, markup = cards.market_watches_card(self._market_items())

@@ -11,6 +11,7 @@ import pytest
 from telegram.error import BadRequest
 
 from mcraigs.v2 import cards, flows, market, scraper, store, urlseed, watches
+from mcraigs.v2 import telegram_ui
 from mcraigs.v2 import settings as settings_mod
 from mcraigs.v2.telegram_ui import Bridge, market_target
 
@@ -837,6 +838,113 @@ def test_two_taps_in_the_same_breath_do_not_burst_requests(tmp_path, monkeypatch
     assert asyncio.run(bridge._enrich_listing("c1")) is True
     assert asyncio.run(bridge._enrich_listing("c2")) is False  # throttled
     assert calls == ["c1"]
+
+
+# ---- a band screen fills itself in as it is browsed ------------------------
+
+
+def _screen_of_bare_cars(tmp_path, count: int = 5):
+    """A watch whose whole 4-6k band is unread: the case the sweep exists for.
+
+    No mileage ceiling on purpose: the fixture car has 179,628 mi, and a cap
+    below that would (correctly) drop each car out of the band the moment its
+    odometer was read - a different behaviour from the one under test.
+    """
+    s = settings_mod.load_settings(write_settings(tmp_path, MINIMAL))
+    conn = store.connect(tmp_path / "cars.db")
+    watches.upsert_watch(
+        conn, "civic", "https://x.test/s?cat=cta&query=civic", 12000, None
+    )
+    for index in range(count):
+        _seed_hit(conn, f"c{index}", f"2012 Honda Civic LX {index}", 5000, None, 2012, "civic")
+    return _bridge(s, conn), conn
+
+
+def _reader(bridge, calls: list[str], before_read: list[int] | None = None):
+    """A detail read that records what was on the glass when it was called."""
+    html = (FIXTURES / "detail_page.html").read_text()
+
+    async def fake_enrich_one(client, listing_id, url, **kwargs):
+        if before_read is not None:
+            before_read.append(len(bridge.live.bot.edits))
+        calls.append(listing_id)
+        return scraper.DetailResult(
+            listing_id=listing_id,
+            info=scraper.parse_detail_page(html),
+            photo_url=None,
+            html=html,
+        )
+
+    return fake_enrich_one
+
+
+def test_opening_a_band_reads_a_few_cards_then_redraws_once(tmp_path, monkeypatch):
+    bridge, _conn = _screen_of_bare_cars(tmp_path)
+    calls, before_read = [], []
+    monkeypatch.setattr(scraper, "enrich_one", _reader(bridge, calls, before_read))
+    monkeypatch.setattr(telegram_ui, "ON_DEMAND_GAP", 0.0)
+
+    query = _Query()
+    asyncio.run(bridge._cars_callback(query, "civic", "b2"))
+
+    assert calls == ["c4", "c3", "c2"]  # newest first, the order on the screen
+    assert before_read and before_read[0] >= 1  # the card was on the glass first
+    assert query.text.count("179k mi") == 3  # what the reads found
+    assert query.text.count("mi n/a") == 2  # and the rest still say so
+    assert len(bridge.live.bot.edits) == 2  # drawn, then redrawn once
+
+
+def test_the_next_tap_reads_the_next_few(tmp_path, monkeypatch):
+    bridge, _conn = _screen_of_bare_cars(tmp_path)
+    calls = []
+    monkeypatch.setattr(scraper, "enrich_one", _reader(bridge, calls))
+    monkeypatch.setattr(telegram_ui, "ON_DEMAND_GAP", 0.0)
+
+    asyncio.run(bridge._cars_callback(_Query(), "civic", "b2"))
+    second = _Query()
+    asyncio.run(bridge._cars_callback(second, "civic", "b2"))
+
+    assert calls == ["c4", "c3", "c2", "c1", "c0"]  # five cars, two taps, each once
+    assert len(set(calls)) == len(calls)  # never the same page twice
+    assert "mi n/a" not in second.text  # the band is filled in by browsing it
+    assert len(bridge.live.bot.edits) == 4  # two draws, two redraws
+
+
+def test_a_screen_survives_a_page_it_cannot_read(tmp_path, monkeypatch):
+    bridge, _conn = _screen_of_bare_cars(tmp_path, count=2)
+
+    async def unavailable(*args, **kwargs):
+        return None  # Craigslist said no; the list must still be readable
+
+    monkeypatch.setattr(scraper, "enrich_one", unavailable)
+    monkeypatch.setattr(telegram_ui, "ON_DEMAND_GAP", 0.0)
+
+    query = _Query()
+    asyncio.run(bridge._cars_callback(query, "civic", "b2"))
+    assert "Honda Civic LX" in query.text and "mi n/a" in query.text
+    assert query.answers  # the tap was answered whatever the network did
+
+
+def test_a_redraw_never_yanks_an_owner_who_moved_on(tmp_path, monkeypatch):
+    bridge, _conn = _screen_of_bare_cars(tmp_path, count=1)
+    html = (FIXTURES / "detail_page.html").read_text()
+
+    async def moved_on(client, listing_id, url, **kwargs):
+        bridge.live.view = "mk:civic:overview"  # they opened another page mid-read
+        return scraper.DetailResult(
+            listing_id=listing_id,
+            info=scraper.parse_detail_page(html),
+            photo_url=None,
+            html=html,
+        )
+
+    monkeypatch.setattr(scraper, "enrich_one", moved_on)
+    monkeypatch.setattr(telegram_ui, "ON_DEMAND_GAP", 0.0)
+
+    query = _Query()
+    asyncio.run(bridge._cars_callback(query, "civic", "b2"))
+    assert "mi n/a" in query.text  # drawn once, from what was stored
+    assert len(bridge.live.bot.edits) == 1  # and never redrawn over their new page
 
 
 # ---- flows: creating a watch without knowing a category code --------------
