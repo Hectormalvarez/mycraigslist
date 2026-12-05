@@ -366,6 +366,28 @@ def set_photo_url(conn: sqlite3.Connection, listing_id: str, photo_url: str) -> 
     conn.commit()
 
 
+def listings_missing_details(
+    conn: sqlite3.Connection, limit: int | None = None
+) -> list[dict]:
+    """Rows a detail read would still teach something, newest first.
+
+    The poll only enriches the rows it is about to alert on, so the rest of the
+    pool entered the store with no odometer, no posted date and no attributes -
+    which is why a card can only say `mi n/a`. Newest first because that is the
+    order the owner browses in. The stored page is not selected: a caller asks
+    for it per row with `get_detail_html`, so a sweep never loads the whole
+    archive of pages into memory to re-parse one of them.
+    """
+    rows = conn.execute(
+        "SELECT listing_id, url, posted_at, miles, attrs FROM listings"
+        " WHERE removed_at IS NULL"
+        " AND (posted_at IS NULL OR miles IS NULL OR attrs IS NULL)"
+        " ORDER BY last_seen DESC"
+        + (f" LIMIT {int(limit)}" if limit else "")
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
 def update_detail(
     conn: sqlite3.Connection,
     listing_id: str,
